@@ -1,0 +1,3 @@
+# xmake 的构建目录和缓存
+build/
+.xmake/
