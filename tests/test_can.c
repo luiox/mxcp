@@ -27,26 +27,33 @@ static void set_mta(uint32_t addr)
     EXPECT_OK();
 }
 
-/* GET_SLAVE_ID。id_bytes 是命令里要求的 ID 字节数 */
-static void get_slave_id(uint8_t id_bytes, uint32_t id)
+static void discovery_rx(uint32_t id, uint8_t mode, uint8_t signature)
 {
-    CMD_BEGIN();
-    CMD_U8(MXCP_CMD_TRANSPORT_LAYER);
-    CMD_U8(MXCP_TL_CAN_GET_SLAVE_ID);
-    CMD_BYTES("XCP", 3u);
-    CMD_U8(id_bytes);
-    EXP_BEGIN();
-    EXP_U8(MXCP_PID_RES);
-    EXP_BYTES("XCP", 3u);
-    if (id_bytes == 2u) {
-        EXP_U16(id);
-    } else {
-        EXP_U32(id);
-    }
-    EXPECT_REPLY();
+    const uint8_t data[] = {MXCP_CMD_TRANSPORT_LAYER, MXCP_TL_CAN_GET_SLAVE_ID, 0x58u, 0x43u, signature, mode};
+    const mxcp_can_frame_t frame = {id, data, (uint8_t)sizeof(data), 0u, 0u};
+    sim_tx_count = 0u;
+    mxcp_can_rx_frame(&frame);
 }
 
-static void get_daq_id(uint16_t list, uint8_t err, uint32_t fixed)
+static void get_slave_id(uint8_t mode, uint32_t id)
+{
+    uint8_t encoded[4];
+    mxcp_le32_put(encoded, id);
+    discovery_rx(SIM_BROADCAST_ID, mode, 0x50u);
+    EXP_BEGIN();
+    EXP_U8(MXCP_PID_RES);
+    if (mode == 0u) {
+        EXP_BYTES("XCP", 3u);
+    } else {
+        EXP_U8(0xa7u);
+        EXP_U8(0xbcu);
+        EXP_U8(0xafu);
+    }
+    EXP_BYTES(encoded, sizeof(encoded));
+    EXPECT_FRAME(0u, SIM_SLAVE_ID);
+}
+
+static void get_daq_id(uint16_t list, uint8_t err, uint8_t fixed, uint32_t id)
 {
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_TRANSPORT_LAYER);
@@ -55,7 +62,9 @@ static void get_daq_id(uint16_t list, uint8_t err, uint32_t fixed)
     if (err == 0u) {
         EXP_BEGIN();
         EXP_U8(MXCP_PID_RES);
-        EXP_U32(fixed);
+        EXP_U8(fixed);
+        EXP_U16(0u);
+        EXP_U32(id);
         EXPECT_REPLY();
     } else {
         EXPECT_ERR(err);
@@ -83,7 +92,7 @@ static void set_daq_id(uint16_t list, uint32_t id, uint8_t err)
 static void user_cmd(uint8_t n)
 {
     uint8_t data[62];
-    uint8_t echo = (n < 6u) ? 6u : n; /* 带回来的字节数 */
+    const uint8_t echo = (uint8_t)(sim_padded_len((uint8_t)(2u + n)) - 2u);
     uint8_t i;
     for (i = 0u; i < n; i++) {
         data[i] = i;
@@ -124,7 +133,7 @@ static void short_upload(uint8_t n, uint32_t addr, uint8_t err)
 
 void test_can(void)
 {
-    static const uint8_t connect_cmd[8] = {MXCP_CMD_CONNECT, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    static const uint8_t connect_cmd[12] = {MXCP_CMD_CONNECT, 0u};
     uint8_t data[64];
     uint8_t i;
 
@@ -135,38 +144,25 @@ void test_can(void)
     /* 经典 CAN，补齐到 8 字节 */
     sim_init(0u);
 
-    /* 传输层专用命令不要求先连接 */
-    get_slave_id(2u, SIM_SLAVE_ID);
+    /* 发现应答先回显，再反显，并固定使用 Intel 字节序。 */
+    discovery_rx(SIM_BROADCAST_ID, 1u, 0x50u);
+    CHECK_EQ(sim_tx_count, 0u);
+    sim_tx_busy = 1u;
+    discovery_rx(SIM_BROADCAST_ID, 0u, 0x50u);
+    CHECK_EQ(sim_tx_count, 0u);
+    discovery_rx(SIM_BROADCAST_ID, 1u, 0x50u);
+    CHECK_EQ(sim_tx_count, 0u);
+    discovery_rx(SIM_BROADCAST_ID, 0u, 0x51u);
+    CHECK_EQ(sim_tx_count, 0u);
+    discovery_rx(SIM_MASTER_ID, 0u, 0x50u);
+    CHECK_EQ(sim_tx_count, 0u);
+    can_rx(SIM_BROADCAST_ID, connect_cmd, 8u, 0u);
+    CHECK_EQ(sim_tx_count, 0u);
+    get_slave_id(0u, SIM_MASTER_ID);
+    get_slave_id(1u, SIM_MASTER_ID);
     CHECK_EQ(sim_tx[0].len, 8u);
-    CHECK_EQ(sim_tx[0].data[6], 0xCCu);
-    CHECK_EQ(sim_tx[0].data[7], 0xCCu);
     CHECK_EQ(sim_tx[0].is_fd, 0u);
     CHECK_EQ(sim_tx[0].is_extended, 0u);
-    get_slave_id(4u, SIM_SLAVE_ID);
-    CHECK_EQ(sim_tx[0].len, 8u); /* 回复正好 8 字节，没有补齐 */
-    CHECK_EQ(mxcp_get_u32(&sim_tx[0].data[4]), SIM_SLAVE_ID);
-    CMD_BEGIN();
-    CMD_U8(MXCP_CMD_TRANSPORT_LAYER);
-    CMD_U8(MXCP_TL_CAN_GET_SLAVE_ID);
-    CMD_BYTES("XCQ", 3u);
-    CMD_U8(2u);
-    EXPECT_ERR(MXCP_ERR_CMD_SYNTAX);
-    CMD_BEGIN();
-    CMD_U8(MXCP_CMD_TRANSPORT_LAYER);
-    CMD_U8(MXCP_TL_CAN_GET_SLAVE_ID);
-    EXPECT_ERR(MXCP_ERR_CMD_SYNTAX);
-    get_daq_id(0u, 0u, 0u);
-    CHECK_EQ(sim_tx[0].len, 8u);
-    get_daq_id((uint16_t)MXCP_DAQ_MAX_LISTS, MXCP_ERR_OUT_OF_RANGE, 0u);
-    set_daq_id(0u, 0x640u, 0u);
-    set_daq_id((uint16_t)MXCP_DAQ_MAX_LISTS, 0x640u, MXCP_ERR_OUT_OF_RANGE);
-    /* 经典 CAN 的命令包总是 8 字节，SET_DAQ_ID 不带 ID 时上位机补的 0 就被当成 ID 0 */
-    CMD_BEGIN();
-    CMD_U8(MXCP_CMD_TRANSPORT_LAYER);
-    CMD_U8(0x00u);
-    EXPECT_ERR(MXCP_ERR_CMD_UNKNOWN);
-    /* 改过发送 ID 不影响 GET_DAQ_ID 的回答，它只回答 ID 是不是固定的 */
-    get_daq_id(0u, 0u, 0u);
     CHECK_EQ(mxcp_is_connected(), 0u);
 
     /* 别的 ID 的帧、空帧都被忽略 */
@@ -174,6 +170,10 @@ void test_can(void)
     CHECK_EQ(sim_tx_count, 0u);
     CHECK_EQ(mxcp_is_connected(), 0u);
     can_rx(SIM_MASTER_ID, NULL, 0u, 0u);
+    CHECK_EQ(sim_tx_count, 0u);
+    can_rx(SIM_MASTER_ID, connect_cmd, 9u, 0u);
+    CHECK_EQ(sim_tx_count, 0u);
+    can_rx(SIM_MASTER_ID, connect_cmd, 8u, 1u);
     CHECK_EQ(sim_tx_count, 0u);
     sim_connect();
 #if MXCP_ENABLE_DAQ
@@ -224,16 +224,28 @@ void test_can(void)
     /* 扩展帧：只是发给驱动时带上标志 */
     sim_extended = 1u;
     sim_config(0u, 1u, 0u, 0u);
+    {
+        const mxcp_can_frame_t wrong_ide = {SIM_MASTER_ID, connect_cmd, 8u, 0u, 0u};
+        mxcp_can_rx_frame(&wrong_ide);
+        CHECK_EQ(mxcp_is_connected(), 0u);
+    }
     sim_connect();
     CHECK_EQ(sim_tx[0].is_extended, 1u);
-    get_slave_id(2u, SIM_SLAVE_ID);
+    get_slave_id(0u, SIM_MASTER_ID | MXCP_CAN_EXTENDED_ID);
     CHECK_EQ(sim_tx[0].is_extended, 1u);
     sim_extended = 0u;
 
     /* 测量帧的发送 ID 固定 */
     sim_config(0u, 1u, 1u, 0u);
-    get_daq_id(0u, 0u, 1u);
+    sim_connect();
+#if MXCP_ENABLE_DAQ
+    sim_alloc_lists(1u, 1u, 1u);
+    get_daq_id(0u, 0u, 1u, SIM_SLAVE_ID);
     set_daq_id(0u, 0x640u, MXCP_ERR_WRITE_PROTECTED);
+#else
+    get_daq_id(0u, MXCP_ERR_CMD_UNKNOWN, 0u, 0u);
+    set_daq_id(0u, 0x640u, MXCP_ERR_CMD_UNKNOWN);
+#endif
 
     /* 不补齐：回复多长就发多长 */
     sim_config(0u, 0u, 0u, 0u);
@@ -291,7 +303,12 @@ void test_can(void)
         sim_ram[8u + (i * 16u)] = (uint8_t)(0x10u + i);
         sim_ram[9u + (i * 16u)] = (uint8_t)(0x20u + i);
     }
-    set_daq_id(0u, 0x640u, 0u);
+    get_daq_id(0u, 0u, 0u, SIM_SLAVE_ID);
+    get_daq_id(2u, MXCP_ERR_OUT_OF_RANGE, 0u, 0u);
+    set_daq_id(0u, 0x800u, MXCP_ERR_OUT_OF_RANGE);
+    set_daq_id(0u, SIM_MASTER_ID, MXCP_ERR_OUT_OF_RANGE);
+    set_daq_id(0u, MXCP_CAN_EXTENDED_ID | UINT32_C(0x12340), 0u);
+    get_daq_id(0u, 0u, 0u, MXCP_CAN_EXTENDED_ID | UINT32_C(0x12340));
     sim_set_daq_mode(0u, 0u, 0u, 1u);
     sim_set_daq_mode(1u, 0u, 0u, 1u);
     sim_daq_start(0u, 0u);
@@ -304,7 +321,8 @@ void test_can(void)
         EXP_U8(i);
         EXP_U8(0x10u + i);
         EXP_U8(0x20u + i);
-        EXPECT_FRAME(i, (i < 2u) ? 0x640u : SIM_SLAVE_ID);
+        EXPECT_FRAME(i, (i < 2u) ? 0x12340u : SIM_SLAVE_ID);
+        CHECK_EQ(sim_tx[i].is_extended, (i < 2u) ? 1u : 0u);
     }
 #if MXCP_DAQ_TX_QUEUE > 0
     /* 发送一直忙时四帧都进了队列，发的时候还是用各自列表的 ID */
@@ -317,14 +335,21 @@ void test_can(void)
     mxcp_main_function();
     CHECK_EQ(sim_tx_count, 4u);
     for (i = 0u; i < 4u; i++) {
-        CHECK_EQ(sim_tx[i].id, (i < 2u) ? 0x640u : SIM_SLAVE_ID);
+        CHECK_EQ(sim_tx[i].id, (i < 2u) ? 0x12340u : SIM_SLAVE_ID);
         CHECK_EQ(sim_tx[i].data[0], i);
     }
 #endif
+    set_daq_id(0u, 0x641u, MXCP_ERR_DAQ_ACTIVE);
+    sim_daq_stop(0u);
+    sim_daq_stop(1u);
+    sim_alloc_lists(1u, 1u, 1u);
+    get_daq_id(0u, 0u, 0u, SIM_SLAVE_ID);
 #endif
 
     /* CAN FD：最大 64 字节，补齐到下一个合法长度 */
     sim_init(1u);
+    can_rx(SIM_MASTER_ID, connect_cmd, 9u, 1u);
+    CHECK_EQ(sim_tx_count, 0u);
     sim_connect();
     CHECK_EQ(sim_tx[0].len, 8u);
     CHECK_EQ(sim_tx[0].is_fd, 1u);
@@ -345,8 +370,6 @@ void test_can(void)
     CHECK_EQ(sim_tx[0].len, 12u);
     user_cmd(20u);
     CHECK_EQ(sim_tx[0].len, 24u);
-    CHECK_EQ(sim_tx[0].data[22], 0xCCu);
-    CHECK_EQ(sim_tx[0].data[23], 0xCCu);
     user_cmd(46u);
     CHECK_EQ(sim_tx[0].len, 48u);
     user_cmd(62u);
@@ -518,5 +541,15 @@ void test_can(void)
     for (i = 17u; i < 20u; i++) {
         CHECK_EQ(sim_tx[0].data[i], 0xCCu);
     }
+#endif
+#if MXCP_ENABLE_USER_CMD
+    sim_config(1u, 0u, 0u, 0u);
+    sim_connect();
+    sim_read_status(NULL, NULL);
+    CHECK_EQ(sim_tx[0].len, 6u);
+    (void)memcpy(sim_ram, data, 8u);
+    short_upload(8u, SIM_RAM_BASE, 0u);
+    CHECK_EQ(sim_tx[0].len, 12u);
+    CHECK_EQ(sim_tx[0].data[9], 0xCCu);
 #endif
 }

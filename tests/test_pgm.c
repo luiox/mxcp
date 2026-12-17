@@ -264,7 +264,6 @@ void test_pgm(void)
     CMD_U8(0u);
     CMD_U8(0u);
     CMD_U32(SIM_RAM_BASE);
-    CMD_U8(0x11u);
     EXPECT_ERR(MXCP_ERR_PGM_ACTIVE);
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_MODIFY_BITS);
@@ -336,16 +335,18 @@ void test_pgm(void)
     CMD_U32(4u);
     EXPECT_ERR(MXCP_ERR_CMD_UNKNOWN);
 #endif
-    CMD_BEGIN();
-    CMD_U8(MXCP_CMD_TRANSPORT_LAYER);
-    CMD_U8(MXCP_TL_CAN_GET_SLAVE_ID);
-    CMD_BYTES("XCP", 3u);
-    CMD_U8(2u);
-    EXP_BEGIN();
-    EXP_U8(MXCP_PID_RES);
-    EXP_BYTES("XCP", 3u);
-    EXP_U16(SIM_SLAVE_ID);
-    EXPECT_REPLY();
+    {
+        const uint8_t discovery[] = {MXCP_CMD_TRANSPORT_LAYER, MXCP_TL_CAN_GET_SLAVE_ID, 0x58u, 0x43u, 0x50u, 0u};
+        uint8_t encoded[4];
+        mxcp_le32_put(encoded, SIM_MASTER_ID);
+        sim_tx_count = 0u;
+        mxcp_can_rx(SIM_BROADCAST_ID, discovery, (uint8_t)sizeof(discovery), 0u);
+        EXP_BEGIN();
+        EXP_U8(MXCP_PID_RES);
+        EXP_BYTES("XCP", 3u);
+        EXP_BYTES(encoded, sizeof(encoded));
+        EXPECT_ASYNC_REPLY();
+    }
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_SYNCH);
     EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
@@ -524,25 +525,16 @@ void test_pgm(void)
     CHECK_EQ(sim_notify_last, MXCP_NOTIFY_DISCONNECT);
     CHECK_EQ(mxcp_is_connected(), 0u);
 
-    /* 刷写期间重新 CONNECT：同样结束刷写 */
+    /* 重复 CONNECT 和 SYNCH 保留当前刷写会话。 */
     sim_connect();
     sim_unlock(MXCP_RES_PGM);
     program_start();
     sim_connect();
-    CHECK_EQ(sim_pgm_reset_count, 3u);
-    /* 重新连接后资源重新上锁，保护检查在顺序检查前面 */
-    sim_unlock(MXCP_RES_PGM);
+    CHECK_EQ(sim_pgm_reset_count, 2u);
     CMD_BEGIN();
-    CMD_U8(MXCP_CMD_PROGRAM_CLEAR);
-    CMD_U8(MXCP_PGM_CLEAR_ABSOLUTE);
-    CMD_U8(0u);
-    CMD_U8(0u);
-    CMD_U32(4u);
-    EXPECT_ERR(MXCP_ERR_SEQUENCE);
+    CMD_U8(MXCP_CMD_PROGRAM_START);
+    EXPECT_ERR(MXCP_ERR_PGM_ACTIVE);
 
-    /* SYNCH 不结束刷写 */
-    sim_unlock(MXCP_RES_PGM);
-    program_start();
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_SYNCH);
     EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
@@ -553,7 +545,7 @@ void test_pgm(void)
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_DISCONNECT);
     EXPECT_OK();
-    CHECK_EQ(sim_pgm_reset_count, 4u);
+    CHECK_EQ(sim_pgm_reset_count, 3u);
 
     /* 没有 pgm_start 回调：不支持刷写 */
     saved_start = sim_callbacks.pgm_start;

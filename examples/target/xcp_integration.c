@@ -19,8 +19,8 @@ void AppXcp_Startup(void)
 }
 
 /*
- * CAN 接收：驱动的接收指示里每收到一帧调用一次。放在接收任务里或中断里都可以，
- * 收到帧的地方要唯一，不要在两个地方同时调用。
+ * CAN 接收：由协议任务（或裸机主循环）消费驱动队列时调用。
+ * 接收、周期处理、测量事件和异步完成通知放在同一执行上下文。
  */
 void AppXcp_CanRxIndication(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd)
 {

@@ -160,22 +160,25 @@ void mxcp_reset_session(void)
 static void cmd_connect(const uint8_t *cto, uint16_t len)
 {
     const mxcp_transport_t *tl = mxcp.cfg->transport;
-    uint8_t mode = MXCP_CONNECT_NORMAL;
     uint8_t comm_mode = 0u;
+    uint8_t response[8];
     uint16_t max_dto = tl->max_dto;
 
-    if (len >= 2u) {
-        mode = cto[1];
+    if (len < 2u) {
+        mxcp_send_err(MXCP_ERR_CMD_SYNTAX);
+        return;
     }
-    if (mode > MXCP_CONNECT_USER_DEFINED) {
+    if (cto[1] > MXCP_CONNECT_USER_DEFINED) {
         mxcp_send_err(MXCP_ERR_OUT_OF_RANGE);
         return;
     }
 
-    /* 再连一次就当作新会话：停掉测量，资源重新上锁 */
-    mxcp_reset_session();
-    mxcp.connected = 1u;
-    mxcp_notify(MXCP_NOTIFY_CONNECT);
+    /* CONNECT 在已连接状态下保留会话配置和待完成命令的应答。 */
+    if (mxcp.connected == 0u) {
+        mxcp_reset_session();
+        mxcp.connected = 1u;
+        mxcp_notify(MXCP_NOTIFY_CONNECT);
+    }
 
 #if MXCP_ENABLE_DAQ
     if (max_dto > MXCP_DAQ_FRAME_MAX) {
@@ -190,14 +193,16 @@ static void cmd_connect(const uint8_t *cto, uint16_t len)
     comm_mode |= MXCP_CMB_GRANULARITY_BYTE;
     comm_mode |= MXCP_CMB_OPTIONAL;
 
-    mxcp_resp_begin();
-    mxcp_resp_u8(supported_resources());
-    mxcp_resp_u8(comm_mode);
-    mxcp_resp_u8((uint8_t)tl->max_cto);
-    mxcp_resp_u16(max_dto);
-    mxcp_resp_u8(MXCP_VERSION_MAJOR);
-    mxcp_resp_u8(tl->version_major);
-    mxcp_resp_send();
+    response[0] = MXCP_PID_RES;
+    response[1] = supported_resources();
+    response[2] = comm_mode;
+    response[3] = (uint8_t)tl->max_cto;
+    mxcp_put_u16(&response[4], max_dto);
+    response[6] = MXCP_VERSION_MAJOR;
+    response[7] = tl->version_major;
+    if (tl->send_response != NULL) {
+        tl->send_response(response, (uint16_t)sizeof(response));
+    }
 }
 
 /* 规范要求 SYNCH 永远回错误包 ERR_CMD_SYNCH，同时清掉没做完的命令序列 */
@@ -472,11 +477,6 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
         return;
     }
 
-    if (cmd == MXCP_CMD_SYNCH) {
-        cmd_synch();
-        return;
-    }
-
     /* 传输层专用命令不要求先连接 */
     if (cmd == MXCP_CMD_TRANSPORT_LAYER) {
         if (mxcp.pending != 0u) {
@@ -500,6 +500,10 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
 
     /* 没连接时其他命令不回复 */
     if (mxcp.connected == 0u) {
+        return;
+    }
+    if (cmd == MXCP_CMD_SYNCH) {
+        cmd_synch();
         return;
     }
 

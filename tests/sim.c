@@ -373,6 +373,8 @@ void sim_config(uint8_t is_fd, uint8_t pad_to_8, uint8_t daq_id_fixed, uint8_t p
     can_cfg.pad_byte = 0xCCu;
     can_cfg.daq_id_fixed = daq_id_fixed;
     can_cfg.can_send = sim_can_send;
+    can_cfg.broadcast_id = SIM_BROADCAST_ID;
+    can_cfg.broadcast_enabled = 1u;
     mxcp_can_init(&can_cfg);
     sim_irq_enabled = 1u;
     sim_clear();
@@ -466,7 +468,9 @@ sim_frame_t *sim_send(void)
     uint8_t buf[64];
     uint16_t len = sim_cto_len;
     uint8_t irq = sim_irq_enabled;
-    if (len < 8u) {
+    if (sim_is_fd != 0u) {
+        len = sim_padded_len((uint8_t)len);
+    } else if (len < 8u) {
         len = 8u; /* 上位机发出的经典 CAN 帧都是 8 字节 */
     }
     (void)memset(buf, 0, sizeof(buf));
@@ -487,7 +491,7 @@ int sim_check_frame(uint8_t index, uint32_t id)
         ok = 0u;
     } else if (memcmp(f->data, sim_exp, sim_exp_len) != 0) {
         ok = 0u;
-    } else if (sim_padding() == 0u) {
+    } else if ((sim_padding() == 0u) && ((sim_is_fd == 0u) || (sim_exp_len <= 8u))) {
         ok = (f->len == sim_exp_len) ? 1u : 0u;
     } else {
         /* 后面只允许出现补齐字节 */
@@ -617,6 +621,8 @@ void sim_daq_stop(uint16_t daq)
 
 void sim_connect(void)
 {
+    const uint8_t connected = mxcp_is_connected();
+    const uint8_t notifications = sim_notify_count;
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_CONNECT);
     CMD_U8(0x00);
@@ -629,7 +635,11 @@ void sim_connect(void)
     EXP_U8(MXCP_VERSION_MAJOR);
     EXP_U8(1u);
     EXPECT_REPLY();
-    CHECK_EQ(sim_notify_last, MXCP_NOTIFY_CONNECT);
+    if (connected == 0u) {
+        CHECK_EQ(sim_notify_last, MXCP_NOTIFY_CONNECT);
+    } else {
+        CHECK_EQ(sim_notify_count, notifications);
+    }
     CHECK_EQ(mxcp_is_connected(), 1u);
 }
 
