@@ -84,6 +84,14 @@
 #define MXCP_ENABLE_CMD_PENDING 1
 #endif
 
+/* 由协议任务调用 mxcp_advance_time() 推进。0 关闭，不能用 DAQ 时间戳代替毫秒。 */
+#ifndef MXCP_CMD_TIMEOUT_MS
+#define MXCP_CMD_TIMEOUT_MS 0
+#endif
+#ifndef MXCP_BLOCK_TIMEOUT_MS
+#define MXCP_BLOCK_TIMEOUT_MS 0
+#endif
+
 /* 默认由单一任务直接调用。仅在需要多个生产者投递时编入调度器。 */
 #ifndef MXCP_ENABLE_DISPATCH
 #define MXCP_ENABLE_DISPATCH 0

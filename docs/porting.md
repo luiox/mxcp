@@ -129,6 +129,7 @@ xmake build -P . -g lib
 | `mxcp_can_init()` | 初始化驱动和回调之后，开启 RX 之前 |
 | `mxcp_can_rx_frame()` | 先确认 `mxcp_can_tx_pending() == 0`，再从驱动队列取帧交给协议任务 |
 | `mxcp_event()` | 在协议上下文处理已触发的事件通道 |
+| `mxcp_advance_time(elapsed_ms)` | 按需启用[等待超时](protocol.md#可选的等待超时)，每周期在新帧和完成通知之前调用一次 |
 | `mxcp_main_function()` | 周期调用，先重试 CTO，再重试 DAQ |
 | `mxcp_cmd_done_checked(token, err)` | 按发起回调保存的命令编号报告最终结果 |
 

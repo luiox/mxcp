@@ -47,6 +47,7 @@ static void test_late_completion(void)
     EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
     CHECK(mxcp_cmd_token() == 0u);
     second = start_save();
+    CHECK_EQ(mxcp_advance_time(0u), MXCP_TIMEOUT_NONE);
     CHECK(second != first);
     sim_connect();
     sim_read_status(NULL, NULL);
@@ -69,6 +70,39 @@ static void test_late_completion(void)
     CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 0u);
     CHECK_EQ(mxcp_cmd_done_checked(third, MXCP_OK), 1u);
     CHECK(mxcp_cmd_token() == 0u);
+    /* 查状态和重复连接都不能延长等待期限；超时只结束原作业。 */
+    first = start_save();
+#if MXCP_CMD_TIMEOUT_MS > 0
+    CHECK_EQ(mxcp_advance_time(MXCP_CMD_TIMEOUT_MS - 1u), MXCP_TIMEOUT_NONE);
+    sim_connect();
+    sim_read_status(NULL, NULL);
+    sim_tx_count = 0u;
+#if MXCP_CAN_CTO_QUEUE > 0
+    sim_tx_busy = 1u;
+#endif
+    CHECK_EQ(mxcp_advance_time(1u), MXCP_TIMEOUT_COMMAND);
+#if MXCP_CAN_CTO_QUEUE > 0
+    CHECK_EQ(sim_tx_count, 0u);
+    CHECK_EQ(mxcp_can_tx_pending(), 1u);
+    mxcp_main_function();
+#endif
+    EXPECT_ASYNC_ERR(MXCP_ERR_GENERIC);
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+    CHECK_EQ(sim_tx_count, 1u);
+    CHECK_EQ(mxcp_is_cmd_pending(), 0u);
+    second = start_save();
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_OK), 1u);
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+    (void)start_save();
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SYNCH);
+    EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+#else
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 1u);
+#endif
     sim_callbacks.on_request = saved;
 }
 #endif

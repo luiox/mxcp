@@ -192,6 +192,16 @@ uint8_t mxcp_stim_rx(const uint8_t *dto, uint16_t len);
 /* 协议任务周期调用，先重试 CAN 应答、事件和服务请求，再重试排队的测量帧 */
 void mxcp_main_function(void);
 
+typedef enum {
+    MXCP_TIMEOUT_NONE = 0,
+    MXCP_TIMEOUT_COMMAND,
+    MXCP_TIMEOUT_BLOCK
+} mxcp_timeout_t;
+
+/* 仅协议任务调用一次，elapsed_ms 为距上次推进的毫秒数，不是绝对时钟。
+ * 到期时返回等待类型并结束协议等待。不能中止硬件操作或回滚已写入的数据。 */
+mxcp_timeout_t mxcp_advance_time(uint32_t elapsed_ms);
+
 /* 在协议上下文触发采样，event_channel 是事件通道表的下标。 */
 void mxcp_event(uint16_t event_channel);
 

@@ -92,11 +92,20 @@ typedef struct {
     mxcp_entry_t entries[MXCP_DAQ_MAX_ENTRIES];
 } mxcp_daq_t;
 
+#define MXCP_CMD_TIMER (MXCP_ENABLE_CMD_PENDING && (MXCP_CMD_TIMEOUT_MS > 0))
+#define MXCP_BLOCK_TIMER (MXCP_ENABLE_MASTER_BLOCK_MODE && (MXCP_BLOCK_TIMEOUT_MS > 0))
+#if MXCP_CMD_TIMEOUT_MS < 0 || MXCP_CMD_TIMEOUT_MS > UINT32_MAX || MXCP_BLOCK_TIMEOUT_MS < 0 || MXCP_BLOCK_TIMEOUT_MS > UINT32_MAX
+#error "XCP timeouts must be in [0, UINT32_MAX] milliseconds"
+#endif
+
 /* 协议栈状态，全局唯一 */
 typedef struct {
     const mxcp_cfg_t *cfg;
 #if MXCP_CAN_CTO_QUEUE > 0
     void (*flush_cto)(void); /* CAN 适配层注册。自定义传输层不需要链接 CAN。 */
+#endif
+#if MXCP_CMD_TIMER || MXCP_BLOCK_TIMER
+    uint32_t remaining_ms; /* 等待异步完成和等待块续包互斥。 */
 #endif
     uint8_t connected;
     uint8_t store_pending; /* 等待持久化的 MXCP_SS_STORE_xxx_REQ 位 */

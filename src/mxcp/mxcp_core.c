@@ -398,6 +398,9 @@ static void finish(int r)
 #if MXCP_ENABLE_CMD_PENDING
             /* 先回事件告诉上位机命令还在做，应用做完后由 mxcp_cmd_done() 发回复 */
             mxcp.pending = 1u;
+#if MXCP_CMD_TIMER
+            mxcp.remaining_ms = MXCP_CMD_TIMEOUT_MS;
+#endif
             send_packet(MXCP_PID_EV, MXCP_EV_CMD_PENDING, NULL, 0u);
 #else
             finish_pending(MXCP_ERR_GENERIC);
@@ -427,6 +430,35 @@ uint8_t mxcp_cmd_done_checked(mxcp_cmd_token_t token, uint8_t err)
 void mxcp_cmd_done(uint8_t err)
 {
     (void)mxcp_cmd_done_checked(mxcp_cmd_token(), err);
+}
+
+/* 先比较再减，不因长时间未调度而回绕。状态位决定是否有计时器在运行。 */
+mxcp_timeout_t mxcp_advance_time(uint32_t elapsed_ms)
+{
+#if MXCP_CMD_TIMER
+    if (mxcp.pending != 0u) {
+        if (elapsed_ms < mxcp.remaining_ms) {
+            mxcp.remaining_ms -= elapsed_ms;
+            return MXCP_TIMEOUT_NONE;
+        }
+        (void)mxcp_cmd_done_checked(mxcp.cmd_token, MXCP_ERR_GENERIC);
+        return MXCP_TIMEOUT_COMMAND;
+    }
+#endif
+#if MXCP_BLOCK_TIMER
+    if (mxcp.block_next != 0u) {
+        if (elapsed_ms < mxcp.remaining_ms) {
+            mxcp.remaining_ms -= elapsed_ms;
+            return MXCP_TIMEOUT_NONE;
+        }
+        mxcp.block_next = 0u;
+        mxcp.block_remaining = 0u;
+        mxcp_send_err(MXCP_ERR_SEQUENCE);
+        return MXCP_TIMEOUT_BLOCK;
+    }
+#endif
+    MXCP_UNUSED(elapsed_ms);
+    return MXCP_TIMEOUT_NONE;
 }
 
 void mxcp_init(const mxcp_cfg_t *cfg)

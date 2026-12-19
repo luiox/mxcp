@@ -78,10 +78,10 @@ target_end()
 
 if not is_plat("cross") then
     -- 单独验证可选调度器，不改变默认库的编译配置。
-    mxcp_library("mxcp_queued", nil, true)
+    mxcp_library("mxcp_queued", {"MXCP_CMD_TIMEOUT_MS=50"}, true)
     -- 小上传缓冲区、无发送队列、无 PID 丢帧位，核对裁剪后的行为和能力应答。
     mxcp_library("mxcp_limits", {"MXCP_MAX_UPLOAD=32", "MXCP_CAN_CTO_QUEUE=0", "MXCP_DAQ_TX_QUEUE=0", "MXCP_DAQ_OVERLOAD_PID=0", "MXCP_STIM_QUEUE=0", "MXCP_ENABLE_DAQ_PID_OFF=0",
-                                "MXCP_ENABLE_MASTER_BLOCK_MODE=1", "MXCP_BLOCK_MAX_BS=32", "MXCP_DISPATCH_CAPACITY=3"}, true)
+                                "MXCP_ENABLE_MASTER_BLOCK_MODE=1", "MXCP_BLOCK_MAX_BS=32", "MXCP_BLOCK_TIMEOUT_MS=10", "MXCP_CMD_TIMEOUT_MS=50", "MXCP_DISPATCH_CAPACITY=3"}, true)
     -- 临界区用 tests 目录里的模拟中断状态实现。
     mxcp_library("mxcp_port", {'MXCP_USER_CONFIG="sim_port.h"'})
     target("mxcp_port")

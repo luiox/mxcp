@@ -198,6 +198,9 @@ int mxcp_chunk_result(uint8_t err, uint16_t size)
     if (mxcp.block_next != 0u) {
         if ((err == MXCP_OK) && (size < mxcp.block_remaining)) {
             mxcp.block_remaining = (uint8_t)(mxcp.block_remaining - size);
+#if MXCP_BLOCK_TIMER
+            mxcp.remaining_ms = MXCP_BLOCK_TIMEOUT_MS;
+#endif
             return MXCP_PROC_NO_REPLY;
         }
         mxcp.block_next = 0u;

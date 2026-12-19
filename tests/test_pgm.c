@@ -161,6 +161,43 @@ void test_pgm(void)
     sim_init(0u);
     sim_connect();
 
+#if MXCP_ENABLE_CMD_PENDING && MXCP_CMD_TIMEOUT_MS > 0
+    /* PROGRAM_START 超时不能进入刷写状态，也不能触发复位回调。 */
+    sim_unlock(MXCP_RES_PGM);
+    sim_pending_mode = 1u;
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_PROGRAM_START);
+    (void)sim_send();
+    sim_tx_count = 0u;
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_COMMAND);
+    EXPECT_ASYNC_ERR(MXCP_ERR_GENERIC);
+    CHECK_EQ(sim_pgm_reset_count, 0u);
+    program_err(values, 4u, MXCP_ERR_SEQUENCE);
+    sim_init(0u);
+    sim_connect();
+#endif
+#if MXCP_ENABLE_MASTER_BLOCK_MODE && MXCP_BLOCK_TIMEOUT_MS > 0
+    sim_unlock(MXCP_RES_PGM);
+    program_start();
+    set_mta(SIM_FLASH_BASE);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_PROGRAM);
+    CMD_U8(7u);
+    CMD_BYTES(buf, 6u);
+    EXPECT_SILENT();
+    CHECK_EQ(mxcp_advance_time(MXCP_BLOCK_TIMEOUT_MS), MXCP_TIMEOUT_BLOCK);
+    EXPECT_ASYNC_ERR(MXCP_ERR_SEQUENCE);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_PROGRAM_NEXT);
+    CMD_U8(1u);
+    CMD_U8(0x55u);
+    EXPECT_ERR(MXCP_ERR_SEQUENCE);
+    CHECK_EQ(sim_program_bytes, 6u);
+    CHECK_EQ(sim_flash[6], 0xFFu);
+    CHECK_EQ(sim_pgm_reset_count, 0u);
+    sim_init(0u);
+    sim_connect();
+#endif
     /* 信息命令不需要解锁 */
     get_pgm_info((uint8_t)(MXCP_PGM_PROP_ABSOLUTE | MXCP_PGM_PROP_FUNCTIONAL));
     get_sector_info(0u, 0u, SIM_FLASH_BASE);

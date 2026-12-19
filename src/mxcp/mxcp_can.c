@@ -162,8 +162,14 @@ static void send_response(const uint8_t *data, uint16_t len)
         return;
     }
 #if MXCP_CAN_CTO_QUEUE > 0
-    /* EV_CMD_PENDING 和后续主动事件不能占用异步命令最终应答的位置。 */
-    if ((uint16_t)stats->depth + mxcp_is_cmd_pending() < MXCP_CAN_CTO_QUEUE) {
+    /* 主动事件不能占用异步命令最终应答或块超时错误的位置。 */
+    uint8_t reserved = mxcp_is_cmd_pending();
+#if MXCP_BLOCK_TIMER
+    if (mxcp.block_next != 0u) {
+        reserved = 1u;
+    }
+#endif
+    if ((uint16_t)stats->depth + reserved < MXCP_CAN_CTO_QUEUE) {
         uint8_t tail = (uint8_t)((can_state.head + stats->depth) % MXCP_CAN_CTO_QUEUE);
         (void)memcpy(can_state.data[tail], data, len);
         can_state.len[tail] = (uint8_t)len;
