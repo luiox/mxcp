@@ -19,22 +19,23 @@
  */
 #include "mxcp_priv.h"
 
+mxcp_daq_stats_t mxcp_daq_stats(void)
+{
+#if MXCP_ENABLE_DAQ
+    return mxcp.daq_stats;
+#else
+    const mxcp_daq_stats_t empty = {0};
+    return empty;
+#endif
+}
+
 #if MXCP_ENABLE_DAQ
 
-/* 还没分配到编号 */
-#define PID_UNASSIGNED 0xFFu
 /* 绝对编号的可用个数。252 到 255 是 PID 保留值，最高位留给丢帧指示 */
 #if MXCP_DAQ_OVERLOAD_PID
 #define PID_LIMIT 124u
 #else
 #define PID_LIMIT 252u
-#endif
-
-/* 激励数据是否先暂存 */
-#if MXCP_ENABLE_STIM && (MXCP_STIM_QUEUE > 0)
-#define STIM_STAGE 1
-#else
-#define STIM_STAGE 0
 #endif
 
 /* ---------------- 查找 ---------------- */
@@ -66,7 +67,7 @@ uint8_t mxcp_is_daq_running(void)
 }
 
 /* ODT 里所有元素的字节数之和 */
-static uint16_t odt_size(const mxcp_odt_t *odt)
+uint16_t mxcp_odt_size(const mxcp_odt_t *odt)
 {
     uint16_t n = 0u;
     uint16_t i;
@@ -109,7 +110,7 @@ static void pid_set(uint16_t pid, uint8_t taken)
     }
 }
 
-/* 找 count 个连续空闲的编号，找到就占用并返回首编号，找不到返回 PID_UNASSIGNED */
+/* 找 count 个连续空闲的编号，找到就占用并返回首编号，找不到返回 MXCP_PID_UNASSIGNED */
 static uint8_t pid_alloc(uint8_t count)
 {
     uint16_t start;
@@ -129,84 +130,20 @@ static uint8_t pid_alloc(uint8_t count)
             return (uint8_t)start;
         }
     }
-    return PID_UNASSIGNED;
+    return MXCP_PID_UNASSIGNED;
 }
 
 /* 列表用了编号就还回去 */
 static void release_pid(mxcp_list_t *l)
 {
     uint8_t i;
-    if (l->first_pid != PID_UNASSIGNED) {
+    if (l->first_pid != MXCP_PID_UNASSIGNED) {
         for (i = 0u; i < l->odt_count; i++) {
             pid_set((uint16_t)l->first_pid + i, 0u);
         }
-        l->first_pid = PID_UNASSIGNED;
+        l->first_pid = MXCP_PID_UNASSIGNED;
     }
 }
-
-/* ---------------- 激励暂存区 ---------------- */
-
-#if STIM_STAGE
-/* 给 ODT 找一块暂存区。ODT 已经有暂存区时沿用，新数据覆盖旧数据。没有空闲的返回 0 */
-static uint8_t stim_slot_alloc(mxcp_odt_t *odt)
-{
-    uint8_t s;
-    if (odt->stim != 0u) {
-        return odt->stim;
-    }
-    for (s = 0u; s < MXCP_STIM_QUEUE; s++) {
-        if (mxcp.daq.stim_used[s] == 0u) {
-            mxcp.daq.stim_used[s] = 1u;
-            odt->stim = (uint8_t)(s + 1u);
-            return odt->stim;
-        }
-    }
-    return 0u;
-}
-#endif
-
-static void stim_slot_free(mxcp_odt_t *odt)
-{
-#if STIM_STAGE
-    if (odt->stim != 0u) {
-        mxcp.daq.stim_used[odt->stim - 1u] = 0u;
-        odt->stim = 0u;
-    }
-#else
-    MXCP_UNUSED(odt);
-#endif
-}
-
-#if STIM_STAGE
-/* 把 ODT 暂存的激励数据按元素写进存储器。buf 是调用者给的至少 MXCP_DAQ_FRAME_MAX 字节的缓冲区 */
-static void stim_commit(mxcp_odt_t *odt, uint8_t *buf)
-{
-    mxcp_critical_t saved;
-    uint8_t s;
-    uint16_t staged;
-    uint16_t pos = 0u;
-    uint16_t k;
-    if (odt->stim == 0u) {
-        return;
-    }
-    s = (uint8_t)(odt->stim - 1u);
-    MXCP_CRITICAL_ENTER(saved);
-    staged = mxcp.daq.stim_len[s];
-    (void)memcpy(buf, mxcp.daq.stim_buf[s], staged);
-    stim_slot_free(odt);
-    MXCP_CRITICAL_LEAVE(saved);
-    for (k = 0u; k < odt->entry_count; k++) {
-        const mxcp_entry_t *e = &mxcp.daq.entries[odt->first_entry + k];
-        if ((e->size != 0u) && ((uint16_t)(pos + e->size) <= staged)) {
-            mxcp_addr_t a;
-            a.addr = e->addr;
-            a.ext = e->ext;
-            (void)mxcp_mem_write(a, &buf[pos], e->size);
-        }
-        pos = (uint16_t)(pos + e->size);
-    }
-}
-#endif
 
 /* ---------------- 启停 ---------------- */
 
@@ -244,7 +181,7 @@ static uint8_t check_list(const mxcp_list_t *l)
         return MXCP_ERR_DAQ_CONFIG;
     }
     for (i = 0u; i < l->odt_count; i++) {
-        uint16_t size = odt_size(&mxcp.daq.odts[l->first_odt + i]);
+        uint16_t size = mxcp_odt_size(&mxcp.daq.odts[l->first_odt + i]);
         if (size != 0u) {
             any = 1u;
         }
@@ -269,9 +206,9 @@ static uint8_t list_arm(mxcp_list_t *l)
     if (err != MXCP_OK) {
         return err;
     }
-    if (((l->flags & MXCP_DAQ_PID_OFF) == 0u) && (l->first_pid == PID_UNASSIGNED)) {
+    if (((l->flags & MXCP_DAQ_PID_OFF) == 0u) && (l->first_pid == MXCP_PID_UNASSIGNED)) {
         pid = pid_alloc(l->odt_count);
-        if (pid == PID_UNASSIGNED) {
+        if (pid == MXCP_PID_UNASSIGNED) {
             return MXCP_ERR_MEMORY_OVERFLOW;
         }
         l->first_pid = pid;
@@ -329,7 +266,6 @@ static void discard_queued(uint16_t list)
 static void list_stop(mxcp_list_t *l)
 {
     mxcp_critical_t saved;
-    uint8_t o;
     MXCP_CRITICAL_ENTER(saved);
     l->flags = (uint8_t)(l->flags & (uint8_t)~(MXCP_DAQ_RUNNING | MXCP_DAQ_SELECTED));
 #if MXCP_DAQ_TX_QUEUE > 0
@@ -337,12 +273,14 @@ static void list_stop(mxcp_list_t *l)
 #endif
     MXCP_CRITICAL_LEAVE(saved);
     l->overload = 0u;
-    /* 还没等到事件的激励数据作废 */
-    for (o = 0u; o < l->odt_count; o++) {
-        MXCP_CRITICAL_ENTER(saved);
-        stim_slot_free(&mxcp.daq.odts[l->first_odt + o]);
-        MXCP_CRITICAL_LEAVE(saved);
+#if MXCP_STIM_STAGE
+    if ((l->flags & MXCP_DAQ_DIRECTION_STIM) != 0u) {
+        uint8_t o;
+        for (o = 0u; o < l->odt_count; o++) {
+            mxcp_stim_release(&mxcp.daq.odts[l->first_odt + o]);
+        }
     }
+#endif
     release_pid(l);
     count_running();
 }
@@ -404,6 +342,7 @@ static void daq_tx(mxcp_list_t *l, const uint8_t *frame, uint16_t len, uint16_t 
         return;
     }
 #endif
+    mxcp_count(&mxcp.daq_stats.daq_tx_dropped);
 #if MXCP_DAQ_OVERLOAD_PID
     l->overload = 1u;
 #else
@@ -477,6 +416,7 @@ static uint16_t sample_odt(mxcp_list_t *l, uint8_t odt_index, uint32_t now, uint
             a.addr = e->addr;
             a.ext = e->ext;
             if (mxcp_mem_read(a, &frame[n], e->size) != MXCP_OK) {
+                mxcp_count(&mxcp.daq_stats.daq_read_errors);
                 (void)memset(&frame[n], 0, e->size);
             }
         }
@@ -509,9 +449,9 @@ void mxcp_event(uint16_t event_channel)
         l->prescaler_cnt = (l->prescaler != 0u) ? l->prescaler : 1u;
         if ((l->flags & MXCP_DAQ_DIRECTION_STIM) != 0u) {
             /* 激励列表：事件触发时把暂存的激励数据写进存储器 */
-#if STIM_STAGE
+#if MXCP_STIM_STAGE
             for (o = 0u; o < l->odt_count; o++) {
-                stim_commit(&mxcp.daq.odts[l->first_odt + o], frame);
+                mxcp_stim_commit(&mxcp.daq.odts[l->first_odt + o], frame);
             }
 #endif
 #if !MXCP_STIM_EVENT_FRAME
@@ -530,71 +470,6 @@ void mxcp_event(uint16_t event_channel)
             }
         }
     }
-}
-
-/* ---------------- 激励接收 ---------------- */
-
-/* 收到一帧激励数据：匹配运行中的激励 ODT，放进暂存区或者直接写进存储器 */
-uint8_t mxcp_stim_rx(const uint8_t *dto, uint16_t len)
-{
-    uint16_t i;
-    uint8_t pid;
-
-    if ((mxcp.cfg == NULL) || (dto == NULL) || (len < 1u) || (mxcp.daq.running == 0u)) {
-        return 0u;
-    }
-    pid = dto[0];
-    for (i = 0u; i < mxcp.daq.list_count; i++) {
-        mxcp_list_t *l = &mxcp.daq.lists[i];
-        mxcp_odt_t *odt;
-        uint16_t odt_index;
-        uint16_t pos = 1u;
-        uint16_t size;
-        if (((l->flags & (MXCP_DAQ_RUNNING | MXCP_DAQ_DIRECTION_STIM)) != (MXCP_DAQ_RUNNING | MXCP_DAQ_DIRECTION_STIM)) || (l->first_pid == PID_UNASSIGNED) || (pid < l->first_pid)) {
-            continue;
-        }
-        odt_index = (uint16_t)(pid - l->first_pid);
-        if (odt_index >= l->odt_count) {
-            continue;
-        }
-        odt = &mxcp.daq.odts[l->first_odt + odt_index];
-        if ((odt_index == 0u) && ((l->flags & MXCP_DAQ_TIMESTAMP) != 0u)) {
-            pos = (uint16_t)(pos + MXCP_DAQ_TIMESTAMP_SIZE); /* 跳过第一个 ODT 的时间戳位置 */
-        }
-        size = odt_size(odt);
-        if (len < (uint16_t)(pos + size)) {
-            return 0u; /* 长度不对，不是给这个 ODT 的 */
-        }
-#if STIM_STAGE
-        {
-            mxcp_critical_t saved;
-            uint8_t slot;
-            MXCP_CRITICAL_ENTER(saved);
-            slot = stim_slot_alloc(odt);
-            if (slot != 0u) {
-                mxcp.daq.stim_len[slot - 1u] = (uint8_t)size;
-                (void)memcpy(mxcp.daq.stim_buf[slot - 1u], &dto[pos], size);
-            }
-            MXCP_CRITICAL_LEAVE(saved); /* 没有暂存区时这帧丢掉 */
-        }
-#else
-        {
-            uint16_t k;
-            for (k = 0u; k < odt->entry_count; k++) {
-                const mxcp_entry_t *e = &mxcp.daq.entries[odt->first_entry + k];
-                if (e->size != 0u) {
-                    mxcp_addr_t a;
-                    a.addr = e->addr;
-                    a.ext = e->ext;
-                    (void)mxcp_mem_write(a, &dto[pos], e->size);
-                    pos = (uint16_t)(pos + e->size);
-                }
-            }
-        }
-#endif
-        return 1u;
-    }
-    return 0u;
 }
 
 /* ---------------- 配置命令 ---------------- */
@@ -741,7 +616,7 @@ static int cmd_alloc_daq(const uint8_t *cto, uint16_t len)
     mxcp.daq.list_count = count;
     for (i = 0u; i < count; i++) {
         mxcp.daq.lists[i].prescaler = 1u;
-        mxcp.daq.lists[i].first_pid = PID_UNASSIGNED;
+        mxcp.daq.lists[i].first_pid = MXCP_PID_UNASSIGNED;
     }
     return MXCP_PROC_OK;
 }
@@ -879,7 +754,7 @@ static uint8_t write_entry(uint8_t bit_offset, uint8_t size, uint32_t addr, uint
     }
     e = &mxcp.daq.entries[odt->first_entry + mxcp.daq.ptr_entry];
     /* 同一个位置重复写时按覆盖后的长度算 */
-    if ((uint32_t)(odt_size(odt) - e->size + size) > max_odt_size(l, mxcp.daq.ptr_odt)) {
+    if ((uint32_t)(mxcp_odt_size(odt) - e->size + size) > max_odt_size(l, mxcp.daq.ptr_odt)) {
         return MXCP_ERR_DAQ_CONFIG; /* 这个 ODT 一帧装不下 */
     }
     e->addr = addr;
@@ -1308,10 +1183,4 @@ void mxcp_event(uint16_t event_channel)
     MXCP_UNUSED(event_channel);
 }
 
-uint8_t mxcp_stim_rx(const uint8_t *dto, uint16_t len)
-{
-    MXCP_UNUSED(dto);
-    MXCP_UNUSED(len);
-    return 0u;
-}
 #endif /* MXCP_ENABLE_DAQ */

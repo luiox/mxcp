@@ -224,6 +224,17 @@ uint8_t mxcp_is_connected(void);
 /* 1 表示有命令在等应用调用 mxcp_cmd_done() */
 uint8_t mxcp_is_cmd_pending(void);
 
+/* 协议上下文读取。计数饱和于 UINT32_MAX，断开和 FREE_DAQ 不清零，重新初始化清零。 */
+typedef struct {
+    uint32_t daq_read_errors;   /* 读取失败并补零的元素 */
+    uint32_t daq_tx_dropped;    /* 驱动忙且无法排队的 DTO */
+    uint32_t stim_overwritten;  /* 同一 ODT 未提交就被新帧覆盖 */
+    uint32_t stim_dropped;      /* 暂存区不足 */
+    uint32_t stim_write_errors; /* 写回失败的元素 */
+} mxcp_daq_stats_t;
+
+mxcp_daq_stats_t mxcp_daq_stats(void);
+
 /* 1 表示至少有一个测量列表在运行 */
 uint8_t mxcp_is_daq_running(void);
 

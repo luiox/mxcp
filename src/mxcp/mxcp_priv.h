@@ -26,6 +26,16 @@ typedef struct {
     uint32_t ptr_len;    /* 内部缓冲区还剩多少字节可读 */
 } mxcp_mta_t;
 
+#define MXCP_PID_UNASSIGNED 0xFFu
+#define MXCP_STIM_STAGE (MXCP_ENABLE_DAQ && MXCP_ENABLE_STIM && (MXCP_STIM_QUEUE > 0))
+
+static inline void mxcp_count(uint32_t *counter)
+{
+    if (*counter != UINT32_MAX) {
+        (*counter)++;
+    }
+}
+
 /* ODT 元素：测量时要搬的一个对象 */
 typedef struct {
     uint32_t addr;
@@ -72,7 +82,7 @@ typedef struct {
     uint8_t q_list[MXCP_DAQ_TX_QUEUE]; /* 队列里每一帧属于哪个列表 */
     uint8_t q_frame[MXCP_DAQ_TX_QUEUE][MXCP_DAQ_FRAME_MAX];
 #endif
-#if MXCP_ENABLE_DAQ && MXCP_ENABLE_STIM && (MXCP_STIM_QUEUE > 0)
+#if MXCP_STIM_STAGE
     uint8_t stim_used[MXCP_STIM_QUEUE];
     uint8_t stim_len[MXCP_STIM_QUEUE];
     uint8_t stim_buf[MXCP_STIM_QUEUE][MXCP_DAQ_FRAME_MAX];
@@ -124,6 +134,7 @@ typedef struct {
 #endif
 #if MXCP_ENABLE_DAQ
     mxcp_daq_t daq;
+    mxcp_daq_stats_t daq_stats;
 #endif
 } mxcp_state_t;
 
@@ -199,7 +210,12 @@ uint8_t mxcp_check_resource(uint8_t resource);
 int mxcp_seed_cmd(const uint8_t *cto, uint16_t len);
 void mxcp_seed_reset(void);
 
-/* 测量和激励，在 mxcp_daq.c 里 */
+/* 列表配置只由协议任务修改，DAQ 与 STIM 共用同一份 ODT 定义。 */
+uint16_t mxcp_odt_size(const mxcp_odt_t *odt);
+#if MXCP_STIM_STAGE
+void mxcp_stim_release(mxcp_odt_t *odt);
+void mxcp_stim_commit(mxcp_odt_t *odt, uint8_t *buf);
+#endif
 int mxcp_daq_cmd(const uint8_t *cto, uint16_t len);
 void mxcp_daq_reset(void);
 /* 清空动态测量配置，测量在运行时不做任何事 */

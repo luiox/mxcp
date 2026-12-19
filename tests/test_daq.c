@@ -539,6 +539,7 @@ void test_daq(void)
     sim_tx_count = 0u;
     mxcp_main_function();
     CHECK_EQ(sim_tx_count, (uint8_t)MXCP_DAQ_TX_QUEUE);
+    CHECK_EQ(mxcp_daq_stats().daq_tx_dropped, 2u);
     sim_tx_count = 0u;
     mxcp_event(0u);
     CHECK_EQ(sim_tx_count, 2u);
@@ -779,6 +780,20 @@ void test_daq(void)
     sim_set_daq_mode(0u, 0u, 0u, 1u);
     sim_daq_start(0u, 0u);
 #endif
+
+    /* 读取失败仍补零，不能把失败样本误判成一次成功的零值采样。 */
+    sim_daq_stop(0u);
+    sim_alloc_lists(1u, 1u, 1u);
+    sim_set_daq_ptr(0u, 0u, 0u);
+    sim_write_daq(2u, SIM_RAM_BASE + SIM_RAM_SIZE - 1u);
+    sim_set_daq_mode(0u, 0u, 0u, 1u);
+    sim_daq_start(0u, 0u);
+    sim_tx_count = 0u;
+    mxcp_event(0u);
+    CHECK_EQ(mxcp_daq_stats().daq_read_errors, 1u);
+    CHECK_EQ(sim_tx_count, 1u);
+    CHECK_EQ(sim_tx[0].data[1], 0u);
+    CHECK_EQ(sim_tx[0].data[2], 0u);
 
     /* 断开连接停止测量，配置清空 */
     CHECK_EQ(mxcp_is_daq_running(), 1u);
