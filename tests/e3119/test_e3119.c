@@ -95,7 +95,69 @@ static void test_poll(void)
     CHECK_EQ(tx[8][1], MXCP_ERR_ACCESS_DENIED);
 }
 
-static void test_measurement(void)
+/* 给离线工具生成含时间戳和周期计数回绕的真实编码 DTO。总线时间是模拟值。 */
+static void test_counter_trace(int emit)
+{
+    unsigned i;
+    if (emit) {
+        puts("bus_us,can_id,data");
+    }
+    sample.time_us = UINT32_MAX - 1500u;
+    sample.cycle = 65534u;
+    for (i = 0u; i < 128u; i++) {
+        unsigned j;
+        sent = 0u;
+        sample.value = (uint16_t)(sample.cycle ^ 0x5A5Au);
+        CHECK_EQ(e3119_xcp_step(sample), 0u);
+        CHECK_EQ(sent, 1u);
+        CHECK_EQ(tx[0][0], 0u);
+        CHECK_EQ(mxcp_le32(&tx[0][1]), sample.time_us);
+        CHECK_EQ(mxcp_le16(&tx[0][5]), sample.value);
+        if (emit) {
+            printf("%u,0x%X,", i * 1000u, E3119_XCP_TX_ID);
+            for (j = 0u; j < 8u; j++) {
+                printf("%02X", (unsigned)tx[0][j]);
+            }
+            putchar('\n');
+        }
+        sample.time_us += 1000u;
+        sample.cycle++;
+    }
+}
+
+/* 控制器恢复前，驱动先清旧帧，协议任务再重建会话。不能重放旧应答或测量帧。 */
+static void test_recovery(void)
+{
+    static const uint8_t connect[][8] = {{0xFF}};
+    static const uint8_t status[][8] = {{0xFD}, {0xFD}};
+    unsigned i;
+    /* 下一次带命令的 step 正好触发 10 分频采样。 */
+    for (i = 0u; i < 9u; ++i) {
+        sample.time_us += 1000u;
+        CHECK_EQ(e3119_xcp_step(sample), 0u);
+    }
+    sample.time_us += 1000u;
+    load(status, 2u);
+    busy = 1u;
+    CHECK_EQ(e3119_xcp_step(sample), 1u);
+    CHECK_EQ(left, 1u);
+    CHECK_EQ(mxcp_can_stats().depth, 1u);
+    left = 0u;
+    CHECK_EQ(e3119_xcp_init(receive, send_frame), 1u);
+    busy = 0u;
+    CHECK_EQ(mxcp_is_connected(), 0u);
+    CHECK_EQ(mxcp_can_stats().depth, 0u);
+    CHECK_EQ(e3119_xcp_step(sample), 0u);
+    CHECK_EQ(sent, 0u);
+    load(connect, 1u);
+    CHECK_EQ(e3119_xcp_step(sample), 0u);
+    CHECK_EQ(sent, 1u);
+    CHECK_EQ(tx[0][0], MXCP_PID_RES);
+    CHECK_EQ(tx[0][1], 5u);
+    CHECK_EQ(mxcp_is_connected(), 1u);
+}
+
+static void test_measurement(int emit)
 {
     static const uint8_t setup[][8] = {
         {0xD6}, {0xD5, 0, 1}, {0xD4, 0, 0, 0, 1}, {0xD3, 0, 0, 0, 0, 1},
@@ -127,6 +189,7 @@ static void test_measurement(void)
     CHECK_MEM(tx[9], dto, 8u);
     CHECK_EQ(mxcp_le32(&tx[10][1]), sample.time_us);
     CHECK_EQ(mxcp_le16(&tx[10][5]), sample.value);
+    test_counter_trace(emit);
     /* 发送持续忙时保持采样，普通 DTO 只进 DAQ 队列。 */
     busy = 1u;
     for (i = 0; i < 5u; i++) {
@@ -141,12 +204,37 @@ static void test_measurement(void)
     CHECK_EQ(mxcp_daq_stats().daq_tx_dropped, 1u);
     CHECK_EQ(e3119_xcp_init(receive, send_frame), 1u);
     CHECK_EQ(mxcp_daq_stats().daq_tx_dropped, 0u);
+    /* 重连后重新分配列表，同时检查 10 分频的首个采样周期。 */
+    {
+        static const uint8_t connect[][8] = {{0xFF}};
+        static const uint8_t start[][8] = {{0xE0, 0x10, 0, 0, 0, 0, 10}, {0xDE, 1}};
+        load(connect, 1u);
+        CHECK_EQ(e3119_xcp_step(sample), 0u);
+        load(setup, 6u);
+        CHECK_EQ(e3119_xcp_step(sample), 0u);
+        CHECK_EQ(e3119_xcp_step(sample), 0u);
+        CHECK_EQ(sent, 6u);
+        load(start, 2u);
+        for (i = 1u; i <= 20u; ++i) {
+            sample.time_us += 1000u;
+            sample.value = (uint16_t)i;
+            CHECK_EQ(e3119_xcp_step(sample), 0u);
+            CHECK_EQ(sent, 2u + i / 10u);
+        }
+        CHECK_EQ(mxcp_le16(&tx[2][5]), 10u);
+        CHECK_EQ(mxcp_le16(&tx[3][5]), 20u);
+        CHECK_EQ(mxcp_le32(&tx[3][1]) - mxcp_le32(&tx[2][1]), 10000u);
+    }
+    test_recovery();
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    int emit = (argc == 2) && (strcmp(argv[1], "--trace") == 0);
     test_poll();
-    test_measurement();
-    printf("E3119 single image: %d checks, %d failures\n", test_checks, test_failures);
+    test_measurement(emit);
+    if (!emit || (test_failures != 0)) {
+        printf("E3119 single image: %d checks, %d failures\n", test_checks, test_failures);
+    }
     return (test_failures != 0) ? 1 : 0;
 }
