@@ -85,6 +85,25 @@ void test_dispatch(void)
     CHECK_EQ(mxcp_dispatch_run(&inbox, 1u), MXCP_DISPATCH_OK);
     CHECK_EQ(mxcp_is_connected(), 1u);
 
+#if MXCP_CAN_CTO_QUEUE > 0
+    /* 驱动忙时保留队头；恢复后先补发应答，下一轮再处理后续命令。 */
+    sim_tx_busy = 0xFFu;
+    sim_tx_count = 0u;
+    data[0] = MXCP_CMD_GET_STATUS;
+    send_one(data, 1u);
+    CHECK_EQ(mxcp_can_tx_pending(), 1u);
+    CHECK_EQ(mxcp_post_can(&inbox, &frame), MXCP_DISPATCH_OK);
+    CHECK_EQ(mxcp_dispatch_run(&inbox, 1u), MXCP_DISPATCH_OK);
+    CHECK_EQ(mxcp_dispatch_stats(&inbox, &stats), MXCP_DISPATCH_OK);
+    CHECK_EQ(stats.depth, 1u);
+    sim_tx_busy = 0u;
+    CHECK_EQ(mxcp_dispatch_run(&inbox, 1u), MXCP_DISPATCH_OK);
+    CHECK_EQ(sim_tx_count, 1u);
+    CHECK_EQ(mxcp_dispatch_run(&inbox, 1u), MXCP_DISPATCH_OK);
+    CHECK_EQ(sim_tx_count, 2u);
+    CHECK_EQ(mxcp_can_stats().rx_blocked, 0u);
+    data[0] = MXCP_CMD_DISCONNECT;
+#endif
     for (i = 0u; i < MXCP_DISPATCH_CAPACITY - 1u; i++) {
         CHECK_EQ(mxcp_post_event(&inbox, i), MXCP_DISPATCH_OK);
     }

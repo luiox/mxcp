@@ -24,6 +24,8 @@ mxcp 是用于 MCU 固件的 ASAM MCD‑1 XCP 从站协议栈。库源码兼容 
 
 **内存访问默认值变更：** `MXCP_DIRECT_MEMORY_ACCESS` 从 `1` 改为 `0`。原先依靠空回调直接访问 MCU 地址的工程需要实现 `read_mem`、`write_mem`；确实需要旧行为时才显式设为 `1`。已有回调优先于此开关。
 
+**CAN 发送忙处理：** `can_send` 非零表示未接收，默认缓存最多两个待发 CTO。每次从驱动取帧前检查 `mxcp_can_tx_pending()`，有积压时先重试，见[接收节流](docs/protocol.md#can-发现与路由)。`MXCP_CAN_CTO_QUEUE=0` 保留由驱动保证接收的接入方式。
+
 **PID_OFF 配置名变更：** 用 `MXCP_ENABLE_DAQ_PID_OFF=0` 禁止不带 PID 的测量帧。`MXCP_DAQ_PID_OFF` 仅表示协议标志位 `0x20`，不要再把它定义为开关。
 
 ## 主机构建与测试

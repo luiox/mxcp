@@ -20,6 +20,7 @@ void AppXcp_Startup(void)
 
 /*
  * CAN 接收：由协议任务（或裸机主循环）消费驱动队列时调用。
+ * 从驱动取帧前先查 mxcp_can_tx_pending()，非零时留到下周期。
  * 接收、周期处理、测量事件和异步完成通知放在同一执行上下文。
  */
 void AppXcp_CanRxIndication(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd)

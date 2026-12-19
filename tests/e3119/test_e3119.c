@@ -76,6 +76,9 @@ static void test_poll(void)
     busy = 0u;
     CHECK_EQ(e3119_xcp_step(sample), 0u);
     CHECK_EQ(left, 4u);
+    CHECK_EQ(mxcp_can_stats().cto_busy, 2u);
+    CHECK_EQ(mxcp_can_stats().rx_blocked, 0u);
+    CHECK_EQ(mxcp_can_stats().cto_dropped, 0u);
     CHECK_EQ(sent, 5u);
     CHECK_MEM(tx[0], connect, 8u);
     CHECK_MEM(tx[1], status, 8u);

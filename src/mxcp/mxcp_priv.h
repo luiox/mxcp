@@ -95,6 +95,9 @@ typedef struct {
 /* 协议栈状态，全局唯一 */
 typedef struct {
     const mxcp_cfg_t *cfg;
+#if MXCP_CAN_CTO_QUEUE > 0
+    void (*flush_cto)(void); /* CAN 适配层注册。自定义传输层不需要链接 CAN。 */
+#endif
     uint8_t connected;
     uint8_t store_pending; /* 等待持久化的 MXCP_SS_STORE_xxx_REQ 位 */
     uint8_t protection;     /* 还锁着的资源 */

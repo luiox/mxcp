@@ -114,7 +114,7 @@ xmake build -P . -g lib
 
 - TC3xx 通过 MCMCAN 的 iLLD 或 MCAL 接收指定 CAN ID。E31xx 通过芯驰 SSDK 或 MCAL 配置 CAN 控制器。适配层解析 ID、IDE、FDF 和 DLC，把实际数据字节数交给 `mxcp_can_rx_frame()`。保留的 `mxcp_can_rx()` 使用配置中的 `is_extended`，已有调用可继续用于 IDE 一致的链路。
 - 命令 ID 使用 `master_id`，回复和默认 DAQ ID 使用 `slave_id`，两者必需独立。经典 CAN 使用 `is_fd=0`。如需发现，分别设置 `broadcast_enabled`、`broadcast_id` 和硬件过滤器。广播 ID 与主从 ID 可独立选择 IDE，配置扩展广播 ID 时在编码中置 `MXCP_CAN_EXTENDED_ID`。
-- CAN FD 的长度超过 8 字节时自动补到下一个合法的物理帧长度，`pad_to_8` 控制短帧。驱动发送回调返回前须接收帧或复制到自己的发送缓冲区，为响应和事件保留可用发送空间。DAQ 遇到忙时使用协议栈已有的可裁剪队列。
+- CAN FD 的长度超过 8 字节时自动补到下一个合法的物理帧长度，`pad_to_8` 控制短帧。驱动发送回调返回前须接收帧或复制到自己的发送缓冲区，忙时必须明确返回未接收。CTO 和 DAQ 使用独立的[可裁剪重试队列](protocol.md#can-发现与路由)。
 
 `MXCP_DIRECT_MEMORY_ACCESS=0` 时，缺失 `read_mem` 或 `write_mem` 的方向返回 `MXCP_ERR_ACCESS_DENIED`。这是相对旧默认值的行为变化。显式开启直访时，缺失回调且地址扩展为 0 的访问会直接使用协议地址，库不检查 MCU 地址是否映射、可写或对齐。优先使用限定区域的回调。
 
@@ -127,9 +127,9 @@ xmake build -P . -g lib
 | 接口 | 时机 |
 | --- | --- |
 | `mxcp_can_init()` | 初始化驱动和回调之后，开启 RX 之前 |
-| `mxcp_can_rx_frame()` | 协议上下文从驱动队列取出一帧数据后 |
+| `mxcp_can_rx_frame()` | 先确认 `mxcp_can_tx_pending() == 0`，再从驱动队列取帧交给协议任务 |
 | `mxcp_event()` | 在协议上下文处理已触发的事件通道 |
-| `mxcp_main_function()` | 周期调用，用于发送排队的 DAQ |
+| `mxcp_main_function()` | 周期调用，先重试 CTO，再重试 DAQ |
 | `mxcp_cmd_done_checked(token, err)` | 按发起回调保存的命令编号报告最终结果 |
 
 使用项目配置头定义 `mxcp_critical_t`、`MXCP_CRITICAL_ENTER(state)` 和 `MXCP_CRITICAL_LEAVE(state)` 可覆盖自带移植层。退出临界区时恢复原来的中断或调度状态。自带 TC3xx 和 Cortex‑R5 临界区保护当前核上的局部操作。这些宏不覆盖整个会话，也不能替代调度队列的跨核锁。

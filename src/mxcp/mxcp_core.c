@@ -734,6 +734,11 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
 
 void mxcp_main_function(void)
 {
+#if MXCP_CAN_CTO_QUEUE > 0
+    if (mxcp.flush_cto != NULL) {
+        mxcp.flush_cto();
+    }
+#endif
 #if MXCP_ENABLE_DAQ
     if (mxcp.cfg == NULL) {
         return;

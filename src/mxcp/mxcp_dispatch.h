@@ -79,7 +79,7 @@ mxcp_dispatch_result_t mxcp_post_event(mxcp_dispatch_t *q, uint16_t channel);
 /* token 从发起作业的回调取得。队列满时生产者须保留结果并重试。 */
 mxcp_dispatch_result_t mxcp_post_done(mxcp_dispatch_t *q, mxcp_cmd_token_t token, uint8_t err);
 
-/* 仅协议任务调用。最多取入口时已有的 budget 条消息，再重试 DAQ 发送。重入返回 BUSY。 */
+/* 仅协议任务调用。最多取入口时已有的 budget 条消息，再重试 CTO 和 DAQ 发送。重入返回 BUSY。 */
 mxcp_dispatch_result_t mxcp_dispatch_run(mxcp_dispatch_t *q, uint16_t budget);
 /* 任意核可读取一致的统计快照；计数饱和，不清零。 */
 mxcp_dispatch_result_t mxcp_dispatch_stats(mxcp_dispatch_t *q, mxcp_dispatch_stats_t *out);

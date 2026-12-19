@@ -210,7 +210,7 @@ static int cmd_program_max(const uint8_t *cto, uint16_t len)
 
 /*
  * PROGRAM_RESET: [CF]
- * 回复发出去之后会话就结束，上位机要重新 CONNECT。应用可以在 pgm_reset 回调里复位 ECU。
+ * 应答可能仍在传输队列。pgm_reset 只安排复位，实际复位须等待驱动发送确认。
  */
 static int cmd_program_reset(void)
 {
@@ -222,7 +222,7 @@ static int cmd_program_reset(void)
         return MXCP_ERR_SEQUENCE;
     }
     mxcp.pgm_active = 0u;
-    /* 回复先发出去，后面应用可能会复位 */
+    /* 先将应答交给传输层，排在会话结束事件前 */
     mxcp_resp_send();
     pgm_notify_end();
     mxcp_disconnect();

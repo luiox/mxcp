@@ -17,7 +17,7 @@
 | [mxcp_stim.c](../src/mxcp/mxcp_stim.c) | 激励接收、暂存和写回 | [STIM](../tests/test_stim.c) |
 | [mxcp_pgm.c](../src/mxcp/mxcp_pgm.c) | 刷写状态、扇区信息、擦除与写入回调 | [刷写](../tests/test_pgm.c) |
 
-接收路径为 `mxcp_can_rx_frame()` → 广播发现或主站 ID 过滤 → `mxcp_stim_rx()` → 未被激励列表接收的报文交给 `mxcp_rx()`。测量由应用调用 `mxcp_event(channel)` 触发，不依赖主站轮询。`mxcp_main_function()` 只重试排队的测量帧，不产生周期事件，也不替应用完成异步命令。
+接收路径为 `mxcp_can_rx_frame()` → 广播发现或主站 ID 过滤 → `mxcp_stim_rx()` → 未被激励列表接收的报文交给 `mxcp_rx()`。测量由应用调用 `mxcp_event(channel)` 触发，不依赖主站轮询。`mxcp_main_function()` 先重试 CAN 命令应答、事件和服务请求，再重试排队的测量帧，不产生周期事件，也不替应用完成异步命令。
 
 ## 建立会话与识别报文
 
@@ -114,7 +114,13 @@
 
 ## CAN 发现与路由
 
-经典 CAN 接收 1 至 8 字节；CAN FD 还接受 12、16、20、24、32、48、64 字节。驱动传入实际字节数而非 DLC 编码。发送的 FD 长帧补齐到合法长度；`pad_to_8` 控制 8 字节以内的填充。命令应答和事件没有 DAQ 的重试队列，驱动必须预留发送空间。
+经典 CAN 接收 1 至 8 字节；CAN FD 还接受 12、16、20、24、32、48、64 字节。驱动传入实际字节数而非 DLC 编码。发送的 FD 长帧补齐到合法长度；`pad_to_8` 控制 8 字节以内的填充。`MXCP_CAN_FRAME_MAX` 默认 64，仅接经典 CAN 的工程设为 8 后，初始化会拒绝 FD 配置。
+
+**应答重试。** `can_send` 返回 0 表示已复制或发送整帧，非零表示未接收。不能先入驱动队列再返回忙。命令应答、错误、事件和服务请求按发送顺序进入独立的 CTO 队列，默认 `MXCP_CAN_CTO_QUEUE=2`。异步等待期间为最终结果保留一格。新 CTO 无处可放时不覆盖旧帧。关闭异步与刷写后可以设为 1；设为 0 时驱动必须保证接收。广播发现例外，忙时不推进握手，等待主站重发。
+
+**接收节流。** 同一协议任务取每一帧之前检查 `mxcp_can_tx_pending()`。非零时把下一帧留在驱动队列中，周期调用 `mxcp_main_function()`；只想先重试 CTO 时调用 `mxcp_can_flush_cto()`。遇忙立即结束本轮重试，DAQ 不越过待发 CTO。此时直接送入的主站帧不会执行，包括 STIM。`mxcp_can_stats()` 返回 `depth`、`high_water`、`cto_busy`（驱动返回忙次数）、`cto_dropped`（无法缓存的新 CTO）和 `rx_blocked`（未执行的主站帧）。`mxcp_can_init()` 清空积压和统计，普通断开不清空待发应答。
+
+**复位时序。** `PROGRAM_RESET` 的正应答在会话结束事件之前提交。`pgm_reset` 回调只能安排复位。队列为空仅表示已交给驱动，板层还要等待实际发送确认。长时间发送忙需要板层监控、记录并决定是否重新初始化；不得无限阻塞任务。
 
 `GET_SLAVE_ID` 要先启用广播并配置接收过滤器。在 `broadcast_id` 上发模式 `0` 等待回显，再发模式 `1` 等待反显。应答从 `slave_id` 发出，携带固定小端的 `master_id`，bit 31 表示扩展标识符。`GET_DAQ_ID` 可查询列表当前路由；`SET_DAQ_ID` 只改停止状态、允许改 ID 的测量列表。STIM 始终从 `master_id` 接收。
 

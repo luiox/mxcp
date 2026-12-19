@@ -189,7 +189,7 @@ void mxcp_rx(const uint8_t *cto, uint16_t len);
  */
 uint8_t mxcp_stim_rx(const uint8_t *dto, uint16_t len);
 
-/* 周期调用，比如放在 1 毫秒任务里。把发送队列里的测量帧发出去 */
+/* 协议任务周期调用，先重试 CAN 应答、事件和服务请求，再重试排队的测量帧 */
 void mxcp_main_function(void);
 
 /* 在协议上下文触发采样，event_channel 是事件通道表的下标。 */

@@ -14,8 +14,6 @@ static e3119_receive_t receive_frame;
 static e3119_send_t try_send;
 static uint8_t image[6];
 static uint32_t timestamp;
-static uint8_t reply[8];
-static uint8_t pending;
 
 /* 只映射线上的 6 个字节，不暴露结构体填充、指针或物理地址。 */
 static uint8_t read_sample(mxcp_addr_t addr, uint8_t *dst, uint32_t len)
@@ -33,22 +31,9 @@ static uint32_t sample_time(void)
     return timestamp;
 }
 
-/* 本配置固定 8 字节、带 PID、无异步操作，每条接收命令至多产生一个应答。
- * 应答忙时先保存，暂停取下一条命令。DAQ 仍使用库的发送队列，不得越过应答。 */
 static uint8_t transmit(const mxcp_can_frame_t *frame)
 {
-    if (pending != 0u) {
-        return 1u;
-    }
-    if (try_send(frame) == 0u) {
-        return 0u;
-    }
-    if (frame->data[0] < MXCP_PID_SERV) {
-        return 1u;
-    }
-    (void)memcpy(reply, frame->data, frame->len);
-    pending = frame->len;
-    return 0u;
+    return try_send(frame);
 }
 
 static const mxcp_callbacks_t callbacks = {
@@ -67,7 +52,6 @@ static const mxcp_can_cfg_t config = {
 
 uint8_t e3119_xcp_init(e3119_receive_t receive, e3119_send_t send)
 {
-    pending = 0u;
     receive_frame = receive;
     try_send = send;
     if ((receive == NULL) || (send == NULL)) {
@@ -87,20 +71,17 @@ uint8_t e3119_xcp_step(e3119_sample_t sample)
     timestamp = sample.time_us;
     mxcp_le32_put(image, sample.cycle);
     mxcp_le16_put(&image[4], sample.value);
-    if (pending != 0u) {
-        const mxcp_can_frame_t frame = {E3119_XCP_TX_ID, reply, pending, 0u, 0u};
-        if (try_send(&frame) == 0u) {
-            pending = 0u;
-        }
-    }
-    for (i = 0u; (i < E3119_XCP_RX_BUDGET) && (pending == 0u); i++) {
+    mxcp_can_flush_cto();
+    for (i = 0u; (i < E3119_XCP_RX_BUDGET) && (mxcp_can_tx_pending() == 0u); i++) {
         mxcp_can_frame_t frame;
         if (receive_frame(&frame) == 0u) {
             break;
         }
         mxcp_can_rx_frame(&frame);
     }
-    mxcp_main_function();
+    if (mxcp_can_tx_pending() == 0u) {
+        mxcp_main_function();
+    }
     mxcp_event(0u);
-    return (uint8_t)(pending != 0u);
+    return (uint8_t)(mxcp_can_tx_pending() != 0u);
 }

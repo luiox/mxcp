@@ -16,7 +16,15 @@
 extern "C" {
 #endif
 
-#define CAN_MAX_FRAME 64u
+#if MXCP_CAN_FRAME_MAX != 8 && MXCP_CAN_FRAME_MAX != 64
+#error "MXCP_CAN_FRAME_MAX must be 8 or 64"
+#endif
+#if MXCP_CAN_CTO_QUEUE < 0 || MXCP_CAN_CTO_QUEUE > 255
+#error "MXCP_CAN_CTO_QUEUE must be in [0, 255]"
+#endif
+#if MXCP_CAN_CTO_QUEUE == 1 && (MXCP_ENABLE_CMD_PENDING || MXCP_ENABLE_PGM)
+#error "Pending commands and PROGRAM_RESET need two CTO slots or a guaranteed driver (0)"
+#endif
 
 static const uint8_t can_fd_lengths[] = {12u, 16u, 20u, 24u, 32u, 48u, 64u};
 
@@ -43,6 +51,12 @@ typedef struct {
     uint8_t daq_id_set[MXCP_DAQ_MAX_LISTS];
 #endif
     uint8_t discovery_echoed;
+    mxcp_can_stats_t stats;
+#if MXCP_CAN_CTO_QUEUE > 0
+    uint8_t head;
+    uint8_t len[MXCP_CAN_CTO_QUEUE];
+    uint8_t data[MXCP_CAN_CTO_QUEUE][MXCP_CAN_FRAME_MAX];
+#endif
 } can_state_t;
 
 static can_state_t can_state;
@@ -75,14 +89,13 @@ static uint8_t valid_wire_id(uint32_t id)
     return id <= UINT32_C(0x7ff);
 }
 
-/* 发一帧。check_busy 为 1 时把驱动的忙状态返回给调用者 */
-static uint8_t send_frame(uint32_t id, const uint8_t *data, uint16_t len, uint8_t check_busy)
+/* 只尝试一次，驱动未接收时由调用方决定如何排队。 */
+static uint8_t send_frame(uint32_t id, const uint8_t *data, uint16_t len)
 {
     const mxcp_can_cfg_t *cfg = can_state.cfg;
-    uint8_t buf[CAN_MAX_FRAME];
+    uint8_t buf[MXCP_CAN_FRAME_MAX];
     mxcp_can_frame_t frame;
     uint16_t n;
-    uint8_t r;
 
     if ((cfg == NULL) || (cfg->can_send == NULL) || (len == 0u) || (len > can_state.max_dto)) {
         return 0u; /* 超过一帧的回复在 CAN 上发不出去，协议层的回复长度不会超过 max_dto */
@@ -100,14 +113,68 @@ static uint8_t send_frame(uint32_t id, const uint8_t *data, uint16_t len, uint8_
     frame.len = (uint8_t)n;
     frame.is_fd = cfg->is_fd;
     frame.is_extended = (uint8_t)((id & MXCP_CAN_EXTENDED_ID) != 0u);
-    r = cfg->can_send(&frame);
-    return (check_busy != 0u) ? r : 0u;
+    return cfg->can_send(&frame);
 }
 
-static void send_response(const uint8_t *data, uint16_t len)
+mxcp_can_stats_t mxcp_can_stats(void)
+{
+    return can_state.stats;
+}
+
+uint8_t mxcp_can_tx_pending(void)
+{
+    return (mxcp.cfg == &can_xcp_cfg) ? can_state.stats.depth : 0u;
+}
+
+static uint8_t try_cto(const uint8_t *data, uint16_t len)
 {
     const mxcp_can_cfg_t *cfg = can_state.cfg;
-    (void)send_frame(wire_id(cfg->slave_id, cfg->is_extended), data, len, 0u);
+    if (send_frame(wire_id(cfg->slave_id, cfg->is_extended), data, len) != 0u) {
+        mxcp_count(&can_state.stats.cto_busy);
+        return 1u;
+    }
+    return 0u;
+}
+
+void mxcp_can_flush_cto(void)
+{
+#if MXCP_CAN_CTO_QUEUE > 0
+    while (mxcp_can_tx_pending() != 0u) {
+        uint8_t head = can_state.head;
+        if (try_cto(can_state.data[head], can_state.len[head]) != 0u) {
+            break;
+        }
+        can_state.head = (uint8_t)((head + 1u) % MXCP_CAN_CTO_QUEUE);
+        can_state.stats.depth--;
+    }
+#endif
+}
+
+/* 所有 CTO 使用同一个固定 ID。队列保存未补齐的数据，不能保留临时应答指针。 */
+static void send_response(const uint8_t *data, uint16_t len)
+{
+    mxcp_can_stats_t *stats = &can_state.stats;
+    if ((len == 0u) || (len > can_state.max_cto)) {
+        mxcp_count(&stats->cto_dropped);
+        return;
+    }
+    if ((stats->depth == 0u) && (try_cto(data, len) == 0u)) {
+        return;
+    }
+#if MXCP_CAN_CTO_QUEUE > 0
+    /* EV_CMD_PENDING 和后续主动事件不能占用异步命令最终应答的位置。 */
+    if ((uint16_t)stats->depth + mxcp_is_cmd_pending() < MXCP_CAN_CTO_QUEUE) {
+        uint8_t tail = (uint8_t)((can_state.head + stats->depth) % MXCP_CAN_CTO_QUEUE);
+        (void)memcpy(can_state.data[tail], data, len);
+        can_state.len[tail] = (uint8_t)len;
+        stats->depth++;
+        if (stats->high_water < stats->depth) {
+            stats->high_water = stats->depth;
+        }
+        return;
+    }
+#endif
+    mxcp_count(&stats->cto_dropped);
 }
 
 static uint8_t send_daq(const uint8_t *data, uint16_t len, uint16_t daq_list)
@@ -121,7 +188,7 @@ static uint8_t send_daq(const uint8_t *data, uint16_t len, uint16_t daq_list)
 #else
     MXCP_UNUSED(daq_list);
 #endif
-    return send_frame(id, data, len, 1u);
+    return (can_state.stats.depth != 0u) ? 1u : send_frame(id, data, len);
 }
 
 /* CAN 传输规范 1.1 §2.2–2.3。GET_SLAVE_ID 由广播入口独立处理。 */
@@ -200,7 +267,8 @@ static void can_discovery(const uint8_t *data, uint8_t len)
         return;
     }
     mxcp_le32_put(&resp[4], wire_id(cfg->master_id, cfg->is_extended));
-    if (send_frame(wire_id(cfg->slave_id, cfg->is_extended), resp, (uint16_t)sizeof(resp), 1u) == 0u) {
+    /* 广播发现按实际发送成功推进握手，忙时等待主站重发。 */
+    if ((can_state.stats.depth == 0u) && (try_cto(resp, (uint16_t)sizeof(resp)) == 0u)) {
         can_state.discovery_echoed = (uint8_t)(data[5] == 0u);
     }
 }
@@ -221,8 +289,12 @@ void mxcp_can_init(const mxcp_can_cfg_t *cfg)
         mxcp_init(NULL);
         return;
     }
+    if ((cfg->is_fd != 0u) && (MXCP_CAN_FRAME_MAX < 64)) {
+        mxcp_init(NULL);
+        return;
+    }
     can_state.cfg = cfg;
-    can_state.max_cto = (cfg->is_fd != 0u) ? CAN_MAX_FRAME : 8u;
+    can_state.max_cto = (cfg->is_fd != 0u) ? MXCP_CAN_FRAME_MAX : 8u;
     can_state.max_dto = can_state.max_cto;
     can_transport.max_cto = can_state.max_cto;
     can_transport.max_dto = can_state.max_dto;
@@ -232,13 +304,17 @@ void mxcp_can_init(const mxcp_can_cfg_t *cfg)
     mxcp_init(&can_xcp_cfg);
     if (mxcp.cfg == NULL) {
         can_state.cfg = NULL; /* 协议配置无效时也不响应广播发现 */
+        return;
     }
+#if MXCP_CAN_CTO_QUEUE > 0
+    mxcp.flush_cto = mxcp_can_flush_cto;
+#endif
 }
 
 void mxcp_can_rx(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd)
 {
     mxcp_can_frame_t frame;
-    if (can_state.cfg == NULL) {
+    if ((mxcp.cfg != &can_xcp_cfg) || (can_state.cfg == NULL)) {
         return;
     }
     frame.id = id;
@@ -262,7 +338,7 @@ void mxcp_can_rx_frame(const mxcp_can_frame_t *frame)
 {
     const mxcp_can_cfg_t *cfg = can_state.cfg;
     uint32_t id;
-    if ((cfg == NULL) || !mxcp_can_frame_valid(frame) || ((frame->is_fd != 0u) != (cfg->is_fd != 0u))) {
+    if ((mxcp.cfg != &can_xcp_cfg) || (cfg == NULL) || !mxcp_can_frame_valid(frame) || ((frame->is_fd != 0u) != (cfg->is_fd != 0u))) {
         return;
     }
     id = wire_id(frame->id, frame->is_extended);
@@ -272,6 +348,11 @@ void mxcp_can_rx_frame(const mxcp_can_frame_t *frame)
     }
     if ((id != wire_id(cfg->master_id, cfg->is_extended)) ||
         ((mxcp_is_connected() == 0u) && (frame->data[0] != MXCP_CMD_CONNECT))) {
+        return;
+    }
+    /* 在执行下一条可能写入数据的命令之前，必须先交付前一条应答。 */
+    if (can_state.stats.depth != 0u) {
+        mxcp_count(&can_state.stats.rx_blocked);
         return;
     }
     if (mxcp_stim_rx(frame->data, frame->len) == 0u) {

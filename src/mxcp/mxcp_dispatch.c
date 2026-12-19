@@ -131,6 +131,10 @@ mxcp_dispatch_result_t mxcp_dispatch_run(mxcp_dispatch_t *q, uint16_t budget)
         budget = q->stats.depth;
     }
     while (budget != 0u) {
+        /* 应答尚未发出时不能丢掉下一条 CAN 帧，也不能越过队头。 */
+        if ((q->items[q->head].kind == POST_CAN) && (mxcp_can_tx_pending() != 0u)) {
+            break;
+        }
         /* 从共享槽复制到栈上。释放锁后生产者可以立即复用刚刚出队的槽。 */
         mxcp_dispatch_item_t item = q->items[q->head];
         uint8_t stale;

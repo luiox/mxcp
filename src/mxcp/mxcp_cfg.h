@@ -94,6 +94,15 @@
 #define MXCP_DISPATCH_CAPACITY 16
 #endif
 
+/* CAN 命令应答、事件和服务请求共用的重试槽数。0 表示由驱动保证接收。 */
+#ifndef MXCP_CAN_CTO_QUEUE
+#define MXCP_CAN_CTO_QUEUE 2
+#endif
+/* 仅连接经典 CAN 的项目可设为 8，减小发送缓存。 */
+#ifndef MXCP_CAN_FRAME_MAX
+#define MXCP_CAN_FRAME_MAX 64
+#endif
+
 /* 测量和激励（DAQ / STIM） */
 #ifndef MXCP_DAQ_MAX_LISTS
 #define MXCP_DAQ_MAX_LISTS 16
