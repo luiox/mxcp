@@ -89,6 +89,9 @@ typedef struct {
     uint8_t store_pending; /* 等待持久化的 MXCP_SS_STORE_xxx_REQ 位 */
     uint8_t protection;     /* 还锁着的资源 */
     uint8_t pending;        /* 1 = 有命令在等应用调用 mxcp_cmd_done() */
+#if MXCP_ENABLE_CMD_PENDING
+    mxcp_cmd_token_t cmd_token;
+#endif
     uint16_t resp_len;
     /* 即使限制单次上传长度，也要容纳其他 CAN FD 命令的完整应答。 */
     uint8_t resp[(MXCP_MAX_UPLOAD < 63) ? 64u : (1u + MXCP_MAX_UPLOAD)];

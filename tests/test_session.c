@@ -13,6 +13,66 @@ static uint8_t protected_now(void)
     return (uint8_t)(sim_resources() & (uint8_t)~MXCP_RES_CAL_PAG);
 }
 
+#if MXCP_ENABLE_CMD_PENDING
+static mxcp_cmd_token_t job_token;
+
+static uint8_t save_async(uint8_t request)
+{
+    CHECK_EQ(request, MXCP_SS_STORE_CAL_REQ);
+    job_token = mxcp_cmd_token();
+    return MXCP_PENDING;
+}
+
+static mxcp_cmd_token_t start_save(void)
+{
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SET_REQUEST);
+    CMD_U8(MXCP_SS_STORE_CAL_REQ);
+    (void)sim_send();
+    CHECK(job_token != 0u);
+    CHECK(mxcp_cmd_token() == job_token);
+    return job_token;
+}
+
+static void test_late_completion(void)
+{
+    uint8_t (*saved)(uint8_t) = sim_callbacks.on_request;
+    mxcp_cmd_token_t first, second, third;
+    sim_callbacks.on_request = save_async;
+    sim_init(0u);
+    sim_connect();
+    first = start_save();
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SYNCH);
+    EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+    CHECK(mxcp_cmd_token() == 0u);
+    second = start_save();
+    CHECK(second != first);
+    sim_connect();
+    sim_read_status(NULL, NULL);
+    sim_tx_count = 0u;
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_PENDING), 0u);
+    CHECK_EQ(mxcp_is_cmd_pending(), 1u);
+    CHECK_EQ(sim_tx_count, 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_ERR_GENERIC), 1u);
+    EXPECT_ASYNC_ERR(MXCP_ERR_GENERIC);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_OK), 0u);
+    CHECK_EQ(sim_tx_count, 1u);
+
+    /* 重新初始化后的第一条命令也不能复用上一会话的编号。 */
+    first = start_save();
+    mxcp_disconnect();
+    sim_init(0u);
+    sim_connect();
+    third = start_save();
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(third, MXCP_OK), 1u);
+    CHECK(mxcp_cmd_token() == 0u);
+    sim_callbacks.on_request = saved;
+}
+#endif
+
 void test_session(void)
 {
     uint8_t name[14];
@@ -23,6 +83,12 @@ void test_session(void)
     uint8_t protection;
     uint8_t i;
 
+#if MXCP_ENABLE_CMD_PENDING
+    test_late_completion();
+#else
+    CHECK(mxcp_cmd_token() == 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(1u, MXCP_OK), 0u);
+#endif
     (void)memcpy(name, "mxcp sim slave", 14u);
 
     /* 断开时忽略普通命令。 */

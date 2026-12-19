@@ -10,6 +10,28 @@
 
 mxcp_state_t mxcp;
 
+#if MXCP_ENABLE_CMD_PENDING
+/* 编号跨会话和 mxcp_init() 保留，避免旧作业在重新连接后命中新命令。 */
+static mxcp_cmd_token_t last_token;
+#endif
+
+mxcp_cmd_token_t mxcp_cmd_token(void)
+{
+#if MXCP_ENABLE_CMD_PENDING
+    return mxcp.cmd_token;
+#else
+    return 0u;
+#endif
+}
+
+static void clear_command(void)
+{
+    mxcp.pending = 0u;
+#if MXCP_ENABLE_CMD_PENDING
+    mxcp.cmd_token = 0u;
+#endif
+}
+
 /* 发会话状态通知 */
 void mxcp_notify(uint8_t code)
 {
@@ -156,7 +178,7 @@ void mxcp_reset_session(void)
 #endif
     mxcp.store_pending = 0u;
     mxcp.protection = mxcp.cfg->protected_resources;
-    mxcp.pending = 0u;
+    clear_command();
     mxcp_seed_reset();
     mxcp_mem_reset();
 }
@@ -213,7 +235,7 @@ static void cmd_connect(const uint8_t *cto, uint16_t len)
 static void finish_pending(uint8_t err)
 {
     mxcp.store_pending = 0u;
-    mxcp.pending = 0u;
+    clear_command();
     mxcp_pag_finish(err);
     mxcp_pgm_finish(err);
 }
@@ -362,6 +384,9 @@ static int cmd_set_request(const uint8_t *cto, uint16_t len)
  */
 static void finish(int r)
 {
+    if (r != MXCP_PENDING) {
+        clear_command();
+    }
     if (r == MXCP_PROC_OK) {
         mxcp_resp_send();
 #if MXCP_ENABLE_DAQ
@@ -385,10 +410,10 @@ static void finish(int r)
 }
 
 /* 应用通知命令做完了。成功时发的是命令处理时放进回复缓冲区的内容 */
-void mxcp_cmd_done(uint8_t err)
+uint8_t mxcp_cmd_done_checked(mxcp_cmd_token_t token, uint8_t err)
 {
-    if ((mxcp.cfg == NULL) || (mxcp.pending == 0u)) {
-        return;
+    if ((mxcp.pending == 0u) || (token == 0u) || (token != mxcp_cmd_token()) || (err == MXCP_PENDING)) {
+        return 0u;
     }
     finish_pending(err);
     if (err == MXCP_OK) {
@@ -396,6 +421,12 @@ void mxcp_cmd_done(uint8_t err)
     } else {
         mxcp_send_err(err);
     }
+    return 1u;
+}
+
+void mxcp_cmd_done(uint8_t err)
+{
+    (void)mxcp_cmd_done_checked(mxcp_cmd_token(), err);
 }
 
 void mxcp_init(const mxcp_cfg_t *cfg)
@@ -569,6 +600,14 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
     }
 #endif
 
+#if MXCP_ENABLE_CMD_PENDING
+    /* 回调可能在返回 PENDING 之前就把作业提交给另一个核。 */
+    last_token++;
+    if (last_token == 0u) {
+        last_token++;
+    }
+    mxcp.cmd_token = last_token;
+#endif
     mxcp_resp_begin();
     switch (cmd) {
     case MXCP_CMD_DISCONNECT:

@@ -14,7 +14,7 @@
  * 约定：
  *   一个 ECU 只有一个 XCP 从站实例，全局唯一。
  *   协议层不分配动态内存，不依赖操作系统。
- *   所有函数都在调用者的上下文里同步执行完。
+ *   直接接口不可并发调用或重入。多核、跨任务或 ISR 投递见 mxcp_dispatch.h。
  */
 #ifndef MXCP_H
 #define MXCP_H
@@ -192,7 +192,7 @@ uint8_t mxcp_stim_rx(const uint8_t *dto, uint16_t len);
 /* 周期调用，比如放在 1 毫秒任务里。把发送队列里的测量帧发出去 */
 void mxcp_main_function(void);
 
-/* 测量事件触发。应用在自己的任务或中断里调用，event_channel 是事件通道表的下标。可以在中断里调用 */
+/* 在协议上下文触发采样，event_channel 是事件通道表的下标。 */
 void mxcp_event(uint16_t event_channel);
 
 /*
@@ -201,6 +201,13 @@ void mxcp_event(uint16_t event_channel);
  * 不要在中断里调用，也不要和 mxcp_rx() 同时调用。
  */
 void mxcp_cmd_done(uint8_t err);
+
+/* 在支持异步的回调中取得本次命令编号，随作业一起保存。非命令期间和关闭异步时返回 0。 */
+typedef uint64_t mxcp_cmd_token_t;
+mxcp_cmd_token_t mxcp_cmd_token(void);
+
+/* 仅协议上下文调用。编号匹配且正在等待时提交最终结果并返回 1，过期或重复通知返回 0。 */
+uint8_t mxcp_cmd_done_checked(mxcp_cmd_token_t token, uint8_t err);
 
 /* 主动发事件包。code 是 MXCP_EV_xxx，info 可以为 NULL。有效数据超过 max_cto - 2 时不发送。 */
 void mxcp_send_event(uint8_t code, const uint8_t *info, uint8_t len);
