@@ -5,6 +5,8 @@
  * 跨核入口只操作队列，不读协议状态。协议处理和应用回调不持有队列锁。
  */
 #include "mxcp_dispatch.h"
+
+#if MXCP_ENABLE_DISPATCH
 #include "mxcp_priv.h"
 
 enum { POST_CAN, POST_EVENT, POST_DONE };
@@ -161,3 +163,4 @@ mxcp_dispatch_result_t mxcp_dispatch_stats(mxcp_dispatch_t *q, mxcp_dispatch_sta
     q->lock.leave(q->lock.context, saved);
     return MXCP_DISPATCH_OK;
 }
+#endif /* MXCP_ENABLE_DISPATCH */

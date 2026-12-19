@@ -9,6 +9,7 @@
 
 #include "mxcp_can.h"
 
+#if MXCP_ENABLE_DISPATCH
 #if MXCP_DISPATCH_CAPACITY < 2 || MXCP_DISPATCH_CAPACITY > 65535
 #error "MXCP_DISPATCH_CAPACITY must be in [2, 65535]"
 #endif
@@ -86,4 +87,5 @@ mxcp_dispatch_result_t mxcp_dispatch_stats(mxcp_dispatch_t *q, mxcp_dispatch_sta
 #ifdef __cplusplus
 }
 #endif
+#endif /* MXCP_ENABLE_DISPATCH */
 #endif /* MXCP_DISPATCH_H */

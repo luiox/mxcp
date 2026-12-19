@@ -7,6 +7,8 @@
  */
 #include "mxcp/mxcp_dispatch.h"
 
+#if MXCP_ENABLE_DISPATCH
+
 static mxcp_dispatch_t inbox;
 
 /* 存储任务按值接收编号和请求位。仅当作业已入队时返回 MXCP_OK。 */
@@ -53,3 +55,4 @@ mxcp_dispatch_result_t MultiXcp_Task(void)
 {
     return mxcp_dispatch_run(&inbox, 8u);
 }
+#endif /* MXCP_ENABLE_DISPATCH */

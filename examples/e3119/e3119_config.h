@@ -1,0 +1,29 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 luiox
+ *
+ * E3119 台架首测：经典 CAN，只读快照。所有编译单元使用同一个 MXCP_USER_CONFIG。
+ */
+#ifndef E3119_CONFIG_H
+#define E3119_CONFIG_H
+
+#define MXCP_ENABLE_DISPATCH 0
+#define MXCP_DIRECT_MEMORY_ACCESS 0
+#define MXCP_ENABLE_PGM 0
+#define MXCP_ENABLE_PAG 0
+#define MXCP_ENABLE_STIM 0
+#define MXCP_ENABLE_SEED_KEY 0
+#define MXCP_ENABLE_CHECKSUM 0
+#define MXCP_ENABLE_USER_CMD 0
+#define MXCP_ENABLE_CMD_PENDING 0
+#define MXCP_ENABLE_MASTER_BLOCK_MODE 0
+#define MXCP_ENABLE_DAQ 1
+#define MXCP_DAQ_MAX_LISTS 2
+#define MXCP_DAQ_MAX_ODTS 4
+#define MXCP_DAQ_MAX_ENTRIES 8
+#define MXCP_DAQ_FRAME_MAX 8
+#define MXCP_DAQ_TX_QUEUE 4
+#define MXCP_ENABLE_DAQ_PID_OFF 0
+#define MXCP_MAX_UPLOAD 7
+
+#endif /* E3119_CONFIG_H */

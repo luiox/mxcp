@@ -25,4 +25,7 @@ target("xcp_integration")
     set_kind("static")
     set_group("examples")
     add_deps("app_xcp")
-    add_files("target/xcp_integration.c", "target/xcp_multicore.c")
+    add_files("target/xcp_integration.c")
+    if has_config("mxcp_dispatch") then
+        add_files("target/xcp_multicore.c")
+    end

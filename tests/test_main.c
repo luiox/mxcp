@@ -6,6 +6,7 @@
  */
 #include <stdio.h>
 
+#include "mxcp/mxcp.h"
 #include "test_util.h"
 
 int test_checks;
@@ -23,7 +24,9 @@ int main(void)
     run("checksum", test_checksum);
     run("session", test_session);
     run("transport", test_transport);
+#if MXCP_ENABLE_DISPATCH
     run("dispatch", test_dispatch);
+#endif
     run("mem", test_mem);
     run("seed", test_seed);
     run("daq", test_daq);

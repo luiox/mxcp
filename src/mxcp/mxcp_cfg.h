@@ -84,6 +84,11 @@
 #define MXCP_ENABLE_CMD_PENDING 1
 #endif
 
+/* 默认由单一任务直接调用。仅在需要多个生产者投递时编入调度器。 */
+#ifndef MXCP_ENABLE_DISPATCH
+#define MXCP_ENABLE_DISPATCH 0
+#endif
+
 /* 应用分配的跨核收件队列容量，含一个为异步结果预留的槽。直接调用协议层不占用此队列。 */
 #ifndef MXCP_DISPATCH_CAPACITY
 #define MXCP_DISPATCH_CAPACITY 16

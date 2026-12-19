@@ -4,7 +4,7 @@
 
 ## 从哪儿读代码
 
-库只有一个静态会话 `mxcp`，协议层不分配堆内存。应用通过 [mxcp.h](../src/mxcp/mxcp.h) 注册回调，通过 [mxcp_can.h](../src/mxcp/mxcp_can.h) 接入总线。`mxcp_priv.h` 只描述内部状态，不随库安装。
+默认仅一个核的固件链接本库，单任务直接调用，不需要调度队列。首测见 [E3119 接入与台架测试](e3119.md)。库只有一个静态会话 `mxcp`，协议层不分配堆内存。应用通过 [mxcp.h](../src/mxcp/mxcp.h) 注册回调，通过 [mxcp_can.h](../src/mxcp/mxcp_can.h) 接入总线。`mxcp_priv.h` 只描述内部状态，不随库安装。
 
 | 入口 | 职责 | 对应测试 |
 | --- | --- | --- |
@@ -86,6 +86,8 @@
 00 03 00 00 00 CC CC CC    PID 0，计数器 3
 01 00 00 80 3F CC CC CC    PID 1，示例平台的 float 1.0
 ```
+
+**PID 配置。** `MXCP_ENABLE_DAQ_PID_OFF=0` 时，`GET_DAQ_PROCESSOR_INFO` 不报告无 PID 能力，`SET_DAQ_LIST_MODE` 请求 `0x20` 返回 `FE 22`。`MXCP_DAQ_PID_OFF` 是报文掩码，不是开关。
 
 **帧容量。** 可用元素字节数为 `min(MAX_DTO, MXCP_DAQ_FRAME_MAX) - PID 字节数 - 时间戳字节数`。只有列表的第一个 ODT 携带时间戳。经典 CAN 默认 PID 占 1 字节，启用 4 字节时间戳后首帧只能放 3 字节，示例的计数器需要换到后续 ODT 或改用 CAN FD。分频为 `N` 时，第 `N` 次事件首次采样；事件表的周期描述不会启动定时器。
 

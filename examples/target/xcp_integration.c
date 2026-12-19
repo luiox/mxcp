@@ -4,7 +4,7 @@
  *
  * xcp_integration.c
  *
- * 目标板上把协议栈挂到任务和中断上的写法。这个文件只在主机和交叉编译器上编过，没有上板运行过。
+ * 单镜像接入：所有入口都由同一任务调用，CAN 中断只操作驱动队列。这个文件只在主机和交叉编译器上编过，没有上板运行过。
  * 以 AURIX TC3xx 和 Cortex-R5 为例，编译协议栈时分别定义 MXCP_PORT_AURIX_TC3XX、MXCP_PORT_CORTEX_R5。
  */
 #include "app_xcp.h"
@@ -12,7 +12,7 @@
 #define APP_XCP_MASTER_ID 0x7E1u /* 上位机命令帧的 CAN ID，按工程的通信矩阵改 */
 #define APP_XCP_SLAVE_ID 0x7E2u  /* 从站回复和测量帧的 CAN ID */
 
-/* 启动阶段调用一次，之后任务和中断才开始用协议栈 */
+/* 启动阶段调用一次，其他核的独立固件不链接 mxcp */
 void AppXcp_Startup(void)
 {
     app_xcp_init(APP_XCP_MASTER_ID, APP_XCP_SLAVE_ID);
@@ -36,7 +36,7 @@ void AppXcp_Task1ms(void)
     app_xcp_task_1ms();
 }
 
-/* 10 毫秒周期任务 */
+/* 同一个任务每 10 毫秒调用一次，不是另一个并行任务。 */
 void AppXcp_Task10ms(void)
 {
     app_xcp_task_10ms();

@@ -3,6 +3,8 @@
  * Copyright 2026 luiox
  */
 #include "mxcp/mxcp_dispatch.h"
+
+#if MXCP_ENABLE_DISPATCH
 #include "sim.h"
 #include "test_util.h"
 
@@ -173,3 +175,4 @@ void test_dispatch(void)
     CHECK_EQ(stats.stale_done, 0u);
     CHECK_EQ(locked, 0u);
 }
+#endif /* MXCP_ENABLE_DISPATCH */
