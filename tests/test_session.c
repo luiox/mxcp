@@ -25,7 +25,7 @@ void test_session(void)
 
     (void)memcpy(name, "mxcp sim slave", 14u);
 
-    /* 没连接：只有 SYNCH 和传输层命令有回复 */
+    /* 断开时忽略普通命令。 */
     sim_init(0u);
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_GET_STATUS);
@@ -39,7 +39,7 @@ void test_session(void)
     EXPECT_SILENT();
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_SYNCH);
-    EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+    EXPECT_SILENT();
     /* CONNECT 的 MODE 只有 0 和 1 */
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_CONNECT);
@@ -47,9 +47,16 @@ void test_session(void)
     EXPECT_ERR(MXCP_ERR_OUT_OF_RANGE);
     CHECK_EQ(mxcp_is_connected(), 0u);
 
-    /* CONNECT 只给命令码，MODE 按 0 处理 */
+    /* CONNECT 必须带 MODE。 */
+    {
+        static const uint8_t only_connect[] = {MXCP_CMD_CONNECT};
+        sim_tx_count = 0u;
+        mxcp_can_rx(SIM_MASTER_ID, only_connect, (uint8_t)sizeof(only_connect), 0u);
+        EXPECT_ASYNC_ERR(MXCP_ERR_CMD_SYNTAX);
+    }
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_CONNECT);
+    CMD_U8(0u);
     EXP_BEGIN();
     EXP_U8(MXCP_PID_RES);
     EXP_U8(sim_resources());
@@ -68,9 +75,7 @@ void test_session(void)
 
     /* CONNECT 回复的每个字段 */
     sim_connect();
-    /* 重复 CONNECT 当作新会话，连接保持 */
     sim_connect();
-    CHECK_EQ(sim_notify_last, MXCP_NOTIFY_CONNECT);
 
     /* GET_VERSION */
     CMD_BEGIN();
@@ -290,7 +295,7 @@ void test_session(void)
     CMD_U8(MXCP_CMD_SYNCH);
     EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
     CHECK_EQ(mxcp_is_cmd_pending(), 0u);
-    /* 重新 CONNECT 开新会话，等待中的命令作废 */
+    /* 重复 CONNECT 不覆盖异步命令的应答。 */
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_SET_REQUEST);
     CMD_U8(MXCP_SS_STORE_CAL_REQ);
@@ -300,8 +305,14 @@ void test_session(void)
     CMD_U8(MXCP_CMD_CONNECT);
     CMD_U8(0x00u);
     (void)sim_send();
-    CHECK_EQ(mxcp_is_cmd_pending(), 0u);
+    CHECK_EQ(mxcp_is_cmd_pending(), 1u);
     CHECK_EQ(mxcp_is_connected(), 1u);
+    sim_tx_count = 0u;
+    mxcp_cmd_done(0u);
+    EXP_BEGIN();
+    EXP_U8(MXCP_PID_RES);
+    EXPECT_ASYNC_REPLY();
+    CHECK_EQ(mxcp_is_cmd_pending(), 0u);
     sim_pending_mode = 0u;
 #endif
 
@@ -340,11 +351,17 @@ void test_session(void)
     CHECK_EQ(sim_tx_count, 0u);
 
 #if MXCP_ENABLE_DAQ
-    /* 解锁过的资源在重新连接后重新上锁 */
+    /* 重复 CONNECT 保留解锁状态，新会话重新上锁。 */
     sim_connect();
     sim_unlock(MXCP_RES_DAQ);
     sim_read_status(NULL, &protection);
     CHECK_EQ(protection, (uint8_t)(protected_now() & (uint8_t)~MXCP_RES_DAQ));
+    sim_connect();
+    sim_read_status(NULL, &protection);
+    CHECK_EQ(protection, (uint8_t)(protected_now() & (uint8_t)~MXCP_RES_DAQ));
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_DISCONNECT);
+    EXPECT_OK();
     sim_connect();
     sim_read_status(NULL, &protection);
     CHECK_EQ(protection, protected_now());

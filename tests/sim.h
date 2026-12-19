@@ -29,6 +29,7 @@
 
 #define SIM_MASTER_ID 0x7E1u
 #define SIM_SLAVE_ID 0x7E2u
+#define SIM_BROADCAST_ID 0x7DFu
 
 #define SIM_SEED_LEN 16u
 

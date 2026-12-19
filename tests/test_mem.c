@@ -280,7 +280,6 @@ void test_mem(void)
         CMD_U8(0u);
         CMD_U8(0u);
         CMD_U32(SIM_RAM_BASE + 250u);
-        CMD_U8(0x5Au);
         EXPECT_ERR(MXCP_ERR_OUT_OF_RANGE);
     } else {
         CMD_BEGIN();

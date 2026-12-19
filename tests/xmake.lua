@@ -8,6 +8,8 @@ function mxcp_test(name, lib)
         set_group("test")
         add_files("*.c")
         add_deps(lib)
+        add_tests("protocol")
+    target_end()
 end
 
 mxcp_test("test_mxcp", "mxcp")
