@@ -68,7 +68,7 @@ void test_daq(void)
 #if MXCP_DAQ_TIMESTAMP_SIZE > 0
     props |= MXCP_DAQ_PROP_TIMESTAMP;
 #endif
-#if MXCP_DAQ_PID_OFF
+#if MXCP_ENABLE_DAQ_PID_OFF
     props |= MXCP_DAQ_PROP_PID_OFF;
 #endif
 #if MXCP_DAQ_OVERLOAD_PID
@@ -752,7 +752,7 @@ void test_daq(void)
     EXP_U32(0xAABBCCDDu);
     EXPECT_REPLY();
 
-#if MXCP_DAQ_PID_OFF
+#if MXCP_ENABLE_DAQ_PID_OFF
     /* 不带编号的测量帧 */
     sim_alloc_lists(1u, 1u, 1u);
     sim_set_daq_ptr(0u, 0u, 0u);

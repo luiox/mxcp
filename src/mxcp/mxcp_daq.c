@@ -31,6 +31,11 @@ mxcp_daq_stats_t mxcp_daq_stats(void)
 
 #if MXCP_ENABLE_DAQ
 
+/* 旧配置头可能把同名的协议位覆盖为 0 或 1。 */
+#if MXCP_DAQ_PID_OFF != 0x20
+#error "Use MXCP_ENABLE_DAQ_PID_OFF to configure PID_OFF, not MXCP_DAQ_PID_OFF"
+#endif
+
 /* 绝对编号的可用个数。252 到 255 是 PID 保留值，最高位留给丢帧指示 */
 #if MXCP_DAQ_OVERLOAD_PID
 #define PID_LIMIT 124u
@@ -487,7 +492,7 @@ static int cmd_get_processor_info(void)
 #if MXCP_DAQ_TIMESTAMP_SIZE > 0
     prop |= MXCP_DAQ_PROP_TIMESTAMP;
 #endif
-#if MXCP_DAQ_PID_OFF
+#if MXCP_ENABLE_DAQ_PID_OFF
     prop |= MXCP_DAQ_PROP_PID_OFF;
 #endif
 #if MXCP_DAQ_OVERLOAD_PID
@@ -887,7 +892,7 @@ static int cmd_set_daq_list_mode(const uint8_t *cto, uint16_t len)
         return MXCP_ERR_MODE_NOT_VALID;
     }
 #endif
-#if !MXCP_DAQ_PID_OFF
+#if !MXCP_ENABLE_DAQ_PID_OFF
     if ((mode & MXCP_DAQ_PID_OFF) != 0u) {
         return MXCP_ERR_OUT_OF_RANGE;
     }

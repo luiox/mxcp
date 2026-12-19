@@ -130,8 +130,8 @@
 #define MXCP_DAQ_OVERLOAD_PID 1
 #endif
 /* 是否允许 PID_OFF 模式（测量帧不带 PID 字节） */
-#ifndef MXCP_DAQ_PID_OFF
-#define MXCP_DAQ_PID_OFF 1
+#ifndef MXCP_ENABLE_DAQ_PID_OFF
+#define MXCP_ENABLE_DAQ_PID_OFF 1
 #endif
 /*
  * 激励数据的暂存区个数。上位机发来的激励数据先放进暂存区，等激励事件触发时才写进存储器。

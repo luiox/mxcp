@@ -59,7 +59,7 @@ mxcp_library("mxcp_block", {"MXCP_ENABLE_MASTER_BLOCK_MODE=1"})
 mxcp_library("mxcp_min", {"MXCP_ENABLE_DAQ=0", "MXCP_ENABLE_STIM=0", "MXCP_ENABLE_PAG=0", "MXCP_ENABLE_PGM=0", "MXCP_ENABLE_CHECKSUM=0", "MXCP_ENABLE_USER_CMD=0", "MXCP_ENABLE_CMD_PENDING=0"})
 if not is_plat("cross") then
     -- 小上传缓冲区、无发送队列、无 PID 丢帧位，核对裁剪后的行为和能力应答。
-    mxcp_library("mxcp_limits", {"MXCP_MAX_UPLOAD=32", "MXCP_DAQ_TX_QUEUE=0", "MXCP_DAQ_OVERLOAD_PID=0", "MXCP_STIM_QUEUE=0",
+    mxcp_library("mxcp_limits", {"MXCP_MAX_UPLOAD=32", "MXCP_DAQ_TX_QUEUE=0", "MXCP_DAQ_OVERLOAD_PID=0", "MXCP_STIM_QUEUE=0", "MXCP_ENABLE_DAQ_PID_OFF=0",
                                 "MXCP_ENABLE_MASTER_BLOCK_MODE=1", "MXCP_BLOCK_MAX_BS=32", "MXCP_DISPATCH_CAPACITY=3"})
     -- 临界区用 tests 目录里的模拟中断状态实现。
     mxcp_library("mxcp_port", {'MXCP_USER_CONFIG="sim_port.h"'})
