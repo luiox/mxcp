@@ -28,13 +28,14 @@ E3119 首测按[单镜像板测计划](e3119.md)使用独立的只读配置，�
 
 ## 最小 CAN 接入
 
-下面的示例只提供一个只读测量窗口，不提供标定写入、持久化或 Flash 操作。`board_can_send` 由驱动实现。它必须在返回之前发送或复制整帧，不能只保存 `frame` 或 `frame->data` 指针。
+下面的示例只提供一个只读测量窗口，不提供标定写入、持久化或 Flash 操作。驱动提供非阻塞的 `board_can_pop` 和 `board_can_send`。接收数据保持到 `mxcp_can_rx_frame()` 返回。发送回调必须在返回之前发送或复制整帧，不能只保存 `frame` 或 `frame->data` 指针。
 
 ```c
 #include <mxcp/mxcp_can.h>
 #include <string.h>
 
 extern uint8_t board_can_send(const mxcp_can_frame_t *frame);
+extern uint8_t board_can_pop(mxcp_can_frame_t *frame); /* 取到一帧返回 1，队列空返回 0 */
 static uint8_t sample[4];  /* 应用按约定字节序更新 */
 
 static uint8_t read_sample(mxcp_addr_t a, uint8_t *dst, uint32_t len)
@@ -59,10 +60,18 @@ static const mxcp_can_cfg_t config = {
 };
 
 void xcp_start(void) { mxcp_can_init(&config); }
-void xcp_rx(const mxcp_can_frame_t *f) { mxcp_can_rx_frame(f); }
 void xcp_tick_1ms(void)
 {
-    mxcp_main_function();
+    mxcp_can_frame_t f;
+    unsigned i;
+    mxcp_can_flush_cto();
+    /* 先判断能否接收再出队，避免发送忙时取走下一条命令。 */
+    for (i = 0; i < 4 && !mxcp_can_tx_pending() && board_can_pop(&f); ++i) {
+        mxcp_can_rx_frame(&f);
+    }
+    if (!mxcp_can_tx_pending()) {
+        mxcp_main_function();
+    }
     mxcp_event(0u);
 }
 ```
