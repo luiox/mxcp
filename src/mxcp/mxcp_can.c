@@ -249,14 +249,20 @@ void mxcp_can_rx(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd)
     mxcp_can_rx_frame(&frame);
 }
 
+uint8_t mxcp_can_frame_valid(const mxcp_can_frame_t *frame)
+{
+    if ((frame == NULL) || (frame->data == NULL) || (frame->len == 0u) ||
+        ((frame->id & MXCP_CAN_EXTENDED_ID) != 0u) || !valid_wire_id(wire_id(frame->id, frame->is_extended))) {
+        return 0u;
+    }
+    return (uint8_t)((frame->is_fd != 0u) ? (frame->len == fd_payload_len(frame->len)) : (frame->len <= 8u));
+}
+
 void mxcp_can_rx_frame(const mxcp_can_frame_t *frame)
 {
     const mxcp_can_cfg_t *cfg = can_state.cfg;
     uint32_t id;
-    if ((cfg == NULL) || (frame == NULL) || (frame->data == NULL) || (frame->len == 0u) ||
-        (frame->len > can_state.max_cto) || ((frame->is_fd != 0u) != (cfg->is_fd != 0u)) ||
-        ((frame->is_fd != 0u) && (frame->len != fd_payload_len(frame->len))) ||
-        ((frame->id & MXCP_CAN_EXTENDED_ID) != 0u)) {
+    if ((cfg == NULL) || !mxcp_can_frame_valid(frame) || ((frame->is_fd != 0u) != (cfg->is_fd != 0u))) {
         return;
     }
     id = wire_id(frame->id, frame->is_extended);

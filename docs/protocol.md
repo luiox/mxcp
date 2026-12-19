@@ -9,10 +9,12 @@
 | 入口 | 职责 | 对应测试 |
 | --- | --- | --- |
 | [mxcp_can.c](../src/mxcp/mxcp_can.c) | 检查 ID、IDE、帧格式和长度，处理发现、DAQ 路由与填充 | [CAN / CAN FD](../tests/test_can.c) |
+| [mxcp_dispatch.c](../src/mxcp/mxcp_dispatch.c) | 可选跨核队列、调度预算与过载统计 | [调度](../tests/test_dispatch.c)、[并发压测](../tests/stress_dispatch.cpp) |
 | [mxcp_core.c](../src/mxcp/mxcp_core.c) | 会话、资源锁、命令分发、异步应答 | [会话](../tests/test_session.c)、[传输层边界](../tests/test_transport.c)、[授权](../tests/test_seed.c) |
 | [mxcp_mem.c](../src/mxcp/mxcp_mem.c)、[mxcp_crc.c](../src/mxcp/mxcp_crc.c) | 传输地址、内存读写、块计数与校验 | [内存](../tests/test_mem.c)、[校验算法](../tests/test_checksum.c) |
 | [mxcp_pag.c](../src/mxcp/mxcp_pag.c) | 标定页、软件地址转换、段模式 | [分页](../tests/test_pag.c) |
-| [mxcp_daq.c](../src/mxcp/mxcp_daq.c) | 动态测量表、事件采样、激励暂存与发送队列 | [DAQ](../tests/test_daq.c)、[STIM](../tests/test_stim.c) |
+| [mxcp_daq.c](../src/mxcp/mxcp_daq.c) | 动态测量表、事件采样与发送队列 | [DAQ](../tests/test_daq.c) |
+| [mxcp_stim.c](../src/mxcp/mxcp_stim.c) | 激励接收、暂存和写回 | [STIM](../tests/test_stim.c) |
 | [mxcp_pgm.c](../src/mxcp/mxcp_pgm.c) | 刷写状态、扇区信息、擦除与写入回调 | [刷写](../tests/test_pgm.c) |
 
 接收路径为 `mxcp_can_rx_frame()` → 广播发现或主站 ID 过滤 → `mxcp_stim_rx()` → 未被激励列表接收的报文交给 `mxcp_rx()`。测量由应用调用 `mxcp_event(channel)` 触发，不依赖主站轮询。`mxcp_main_function()` 只重试排队的测量帧，不产生周期事件，也不替应用完成异步命令。
@@ -89,7 +91,9 @@
 
 **发送忙。** 驱动返回忙时，测量帧按先进先出顺序暂存。队列非空时新样本排在旧样本之后，`mxcp_main_function()` 从队头重试，遇忙停止。停止单个列表时丢弃其未发送的帧，保留其他列表的顺序。队列满时丢弃新帧；若启用 `MXCP_DAQ_OVERLOAD_PID` 且报文带 PID，下一次成功保留的该列表测量帧用 PID 最高位提示丢帧。队列长度为 0 时不重试。
 
-**激励方向。** STIM 列表要同时满足 DAQ 与 STIM 的资源权限，不能关闭 PID。默认 `MXCP_STIM_QUEUE=4`，同一 ODT 在事件前重复到达时只保留最后一次数据。触发关联事件才调用 `write_mem`，停止列表会丢弃暂存数据。设为 0 时改为收到即写；暂存区满时新 ODT 的数据会丢失。测量读取失败时该元素填零，激励写失败没有逐帧错误应答，需要在应用回调中记录诊断。
+**激励方向。** STIM 列表要同时满足 DAQ 与 STIM 的资源权限，不能关闭 PID。默认 `MXCP_STIM_QUEUE=4`，同一 ODT 在事件前重复到达时只保留最后一次数据。触发关联事件才调用 `write_mem`，停止列表会丢弃暂存数据。设为 0 时改为收到即写；暂存区满时新 ODT 的数据会丢失。测量读取失败时该元素填零，激励写失败没有逐帧错误应答，也不会回滚已写入的元素。
+
+**诊断。** 协议任务调用 `mxcp_daq_stats()` 读取累计值。`daq_read_errors` 和 `stim_write_errors` 按失败元素计数，`daq_tx_dropped` 统计发送忙且不能排队的帧，`stim_overwritten` 统计同一 ODT 的暂存覆盖，`stim_dropped` 统计暂存区满。计数饱和于 `UINT32_MAX`，断开和 `FREE_DAQ` 保留，重新初始化协议层清零。它们不包含[跨核队列](multicore.md)拒收的消息。
 
 ## 刷写、块传输与异步完成
 
@@ -100,11 +104,11 @@
 | 时机 | 协议层 | 应用责任 |
 | --- | --- | --- |
 | 允许异步的回调返回 `MXCP_PENDING` | 发 `FD 05`（`EV_CMD_PENDING`），保留待发应答。关闭异步功能时改回 `FE 31`，不进入等待。 | 在回调返回前复制需要保留的数据；不要保存接收帧指针。块传输中间包必须同步接收。 |
-| 等待中 | `GET_STATUS` 可查询，重复 `CONNECT` 不覆盖应答，`SYNCH` 可取消；普通命令返回 `FE 10`。 | 用与接收相同的执行上下文，完成后只调用一次 `mxcp_cmd_done(err)`。 |
+| 等待中 | `GET_STATUS` 可查询，重复 `CONNECT` 不覆盖应答，`SYNCH` 可取消；普通命令返回 `FE 10`。 | 发起回调内保存 `mxcp_cmd_token()`，完成后由协议任务调用 `mxcp_cmd_done_checked(token, err)`，或由工作核投递 `mxcp_post_done()`。 |
 | 成功完成 | 发原命令的正应答。按操作提交页号、段模式、刷写启动状态，或将 `PROGRAM` / `PROGRAM_MAX` 的 MTA 推进实际长度。 | 确认底层操作确实完成后才报告 `MXCP_OK`。 |
 | 失败或取消 | 清除保存请求位与未提交状态。异步写失败不推进 MTA；`SYNCH` 则重置 MTA。 | 协议取消不能撤销物理写入。重新写之前核实 Flash 内容并重新定位地址。 |
 
-`mxcp_cmd_done()` 没有命令序号。取消后若旧任务仍在运行，应用要用自己的作业编号过滤迟到通知，不能把它当成下一条命令的完成结果。`read_mem`、`write_mem` 和 DAQ 采样需要同步返回；不要在回调里重入协议栈。
+`mxcp_cmd_done_checked()` 接受当前等待中的编号和最终结果时返回 1。编号为零、过期、重复或结果仍是 `MXCP_PENDING` 时返回 0，不改变当前命令。兼容入口 `mxcp_cmd_done(err)` 无法核对作业身份，只适用于应用能排除迟到通知的场合。`read_mem`、`write_mem` 和 DAQ 采样需要同步返回；不要在回调里重入协议栈。
 
 ## CAN 发现与路由
 

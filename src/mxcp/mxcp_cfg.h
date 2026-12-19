@@ -84,6 +84,11 @@
 #define MXCP_ENABLE_CMD_PENDING 1
 #endif
 
+/* 应用分配的跨核收件队列容量，含一个为异步结果预留的槽。直接调用协议层不占用此队列。 */
+#ifndef MXCP_DISPATCH_CAPACITY
+#define MXCP_DISPATCH_CAPACITY 16
+#endif
+
 /* 测量和激励（DAQ / STIM） */
 #ifndef MXCP_DAQ_MAX_LISTS
 #define MXCP_DAQ_MAX_LISTS 16

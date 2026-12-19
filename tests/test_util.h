@@ -55,6 +55,7 @@ extern int test_failures;
 void test_checksum(void);
 void test_session(void);
 void test_transport(void);
+void test_dispatch(void);
 void test_mem(void);
 void test_seed(void);
 void test_daq(void);

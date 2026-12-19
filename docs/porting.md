@@ -114,7 +114,9 @@ xmake build -P . -g lib
 
 ## 裸机和 RTOS
 
-协议栈每个固件镜像有一个会话实例。裸机中，CAN 中断可把帧复制到队列，由主循环处理。RTOS 中可把 RX、DAQ 事件和异步完成消息投递到协议任务。长耗时 Flash 操作用应用回调安排，完成信息送回协议上下文后调用 `mxcp_cmd_done()`。
+协议栈只有一个会话实例。直接接入时，下表各接口由同一主循环或协议任务串行调用，不允许从中断或回调重入。中断可将帧复制到驱动队列。
+
+多个核或任务需要投递时，包含 `<mxcp/mxcp_dispatch.h>`，按[多核接入指南](multicore.md)配置共享队列。协议任务调用 `mxcp_dispatch_run()`，其他上下文只投递消息。不要再从其他任务调用下表中的直接接口。
 
 | 接口 | 时机 |
 | --- | --- |
@@ -122,9 +124,9 @@ xmake build -P . -g lib
 | `mxcp_can_rx_frame()` | 协议上下文从驱动队列取出一帧数据后 |
 | `mxcp_event()` | 在协议上下文处理已触发的事件通道 |
 | `mxcp_main_function()` | 周期调用，用于发送排队的 DAQ |
-| `mxcp_cmd_done()` | 对异步命令报告一次完成结果 |
+| `mxcp_cmd_done_checked(token, err)` | 按发起回调保存的命令编号报告最终结果 |
 
-使用项目配置头定义 `mxcp_critical_t`、`MXCP_CRITICAL_ENTER(state)` 和 `MXCP_CRITICAL_LEAVE(state)` 可覆盖自带移植层。退出临界区时恢复原来的中断或调度状态。自带 TC3xx 和 Cortex‑R5 临界区保护当前核上的局部操作。涉及多核或 ISR 与任务并发的部署应由同一协议任务串行化，或由板层保证对协议状态的互斥访问。
+使用项目配置头定义 `mxcp_critical_t`、`MXCP_CRITICAL_ENTER(state)` 和 `MXCP_CRITICAL_LEAVE(state)` 可覆盖自带移植层。退出临界区时恢复原来的中断或调度状态。自带 TC3xx 和 Cortex‑R5 临界区保护当前核上的局部操作。这些宏不覆盖整个会话，也不能替代调度队列的跨核锁。
 
 ## 联调排查
 
@@ -137,6 +139,6 @@ xmake build -P . -g lib
 | `FE 24` 或 `FE 25` | 前者先检查内存回调、地址扩展和完整访问范围，后者检查 `GET_STATUS` 的资源锁。 |
 | `FE 2A`，无法启动 DAQ | 检查事件下标、元素分配和每个 ODT 的总长度，首个 ODT 需要预留时间戳空间。 |
 | 已启动但没有测量帧 | 检查是否真正调用 `mxcp_event()`、事件号和分频是否正确、DAQ CAN ID 是否被过滤、驱动忙时是否周期调用 `mxcp_main_function()`。 |
-| 收到 `FD 05` 后不再应答 | 检查异步任务是否已返回结果，是否在同一协议上下文调用一次 `mxcp_cmd_done()`。取消过的作业不得再报告完成。 |
+| 收到 `FD 05` 后不再应答 | 检查作业编号、`mxcp_cmd_done_checked()` 返回值和调度统计中的 `done_full`、`stale_done`，确认协议任务仍在运行。 |
 
 自定义传输层调用 `mxcp_init()` 时，`transport` 必须有效，`max_cto` 至少为 8，不超过 255 且应能放入内部应答区。应答区大小是 `max(64, MXCP_MAX_UPLOAD + 1)`。`transport_cmd` 最多写 `max_cto - 1` 字节；`user_cmd` 使用收到的 `max_len`。协议层能拒绝超长的返回值，不能补救回调已经发生的越界写入。

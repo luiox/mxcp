@@ -8,8 +8,9 @@ mxcp 是用于 MCU 固件的 ASAM MCD‑1 XCP 从站协议栈。库源码兼容 
 | 测量与激励 | 动态 DAQ、时间戳、事件分频、STIM 和 DAQ 发送队列 |
 | 刷写 | 应用回调负责 Flash 操作，支持主机块模式和异步命令完成通知 |
 | CAN | 经典 CAN、CAN FD、可选广播发现、DAQ CAN ID 查询和配置 |
+| 多核接入 | 可选静态队列，多个核投递 CAN 帧、事件和异步结果，一个任务执行协议 |
 
-[协议实现与联调](docs/protocol.md) 用 `host_demo` 的实际报文说明连接、标定、动态测量和异步刷写。[移植指南](docs/porting.md) 说明源码接入、工具链配置、驱动约定和板端排查方法。
+[协议实现与联调](docs/protocol.md) 用 `host_demo` 的实际报文说明连接、标定、动态测量和异步刷写。[移植指南](docs/porting.md) 说明源码接入、工具链配置、驱动约定和板端排查方法。[多核接入与量产验证](docs/multicore.md) 说明跨核锁、采样时刻、队列满时的处理和上板验收条件。
 
 ## 从原目录迁移
 
@@ -28,7 +29,7 @@ xmake build -P . host_demo
 xmake run -P . host_demo
 ```
 
-`xmake test` 运行默认、大端、主机块模式、最小配置、模拟临界区和受限配置六组测试。`mxcp_limits` 将单次上传限制为 32 字节，同时关闭 DAQ 队列和 PID 丢帧位。将 `-m debug` 换为 `-m release` 可验证优化构建。
+`xmake test` 运行六组协议测试（默认、大端、主机块模式、最小配置、模拟临界区和受限配置）及一组多线程压测。`mxcp_limits` 将单次上传限制为 32 字节，关闭 DAQ 发送队列、STIM 暂存和 PID 丢帧位，调度队列容量为 3。`stress_dispatch` 使用 C++17 标准线程，库和目标板示例不依赖 C++。将 `-m debug` 换为 `-m release` 可验证优化构建。
 
 `host_demo` 只使用模拟 CAN 和 Flash。成功时末行是 `0 处不符合预期`。可先对照 [CONNECT 与 GET_STATUS 报文](docs/protocol.md#建立会话与识别报文)，再查看 [DAQ 分配与采样](docs/protocol.md#动态-daq从分配到收到第一帧)。
 
@@ -48,7 +49,7 @@ xmake run -P . host_demo
 
 配置默认值集中在 [`src/mxcp/mxcp_cfg.h`](src/mxcp/mxcp_cfg.h)。通过编译宏裁剪 PAG、DAQ、STIM、PGM、校验和、Seed & Key、异步命令等功能。将 `MXCP_USER_CONFIG` 指向项目配置头，让库、板级适配和应用使用相同的配置。`mxcp_min` 展示了精简构建。
 
-目标工程实现 [`examples/common/board.h`](examples/common/board.h) 的板级接口，并根据需要填写 `mxcp_callbacks_t`。优先把 CAN RX、周期任务、DAQ 触发和异步完成通知串行送到同一个协议上下文。A2L 的 CAN ID、事件、时间戳和地址映射应与固件配置一致。
+目标工程实现 [`examples/common/board.h`](examples/common/board.h) 的板级接口，并根据需要填写 `mxcp_callbacks_t`。直接接口只允许在同一协议上下文串行调用。多核工程可参考 [xcp_multicore.c](examples/target/xcp_multicore.c)，由板层提供跨核锁。A2L 的 CAN ID、事件、时间戳和地址映射应与固件配置一致。
 
 ## 许可
 

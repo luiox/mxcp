@@ -43,7 +43,7 @@ extern "C" {
 
 /*
  * 回调返回这个值表示工作还没做完：协议栈先回 EV_CMD_PENDING 事件，
- * 等应用调用 mxcp_cmd_done() 再发真正的回复。
+ * 等应用提交最终结果再发回复。异步作业在回调中保存 mxcp_cmd_token()。
  */
 #define MXCP_PENDING 0xFFu
 
@@ -221,7 +221,7 @@ void mxcp_disconnect(void);
 /* 1 表示已连接 */
 uint8_t mxcp_is_connected(void);
 
-/* 1 表示有命令在等应用调用 mxcp_cmd_done() */
+/* 1 表示有命令在等待异步完成通知 */
 uint8_t mxcp_is_cmd_pending(void);
 
 /* 协议上下文读取。计数饱和于 UINT32_MAX，断开和 FREE_DAQ 不清零，重新初始化清零。 */

@@ -55,6 +55,9 @@ void mxcp_can_init(const mxcp_can_cfg_t *cfg);
 /* 保留已有接收入口，按配置的 is_extended 解释接收 ID。 */
 void mxcp_can_rx(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd);
 
+/* 只检查帧格式和指针，不读会话与路由配置。合法返回 1，可在生产者核调用。 */
+uint8_t mxcp_can_frame_valid(const mxcp_can_frame_t *frame);
+
 /* 驱动提供原始 ID、真实负载长度、FDF 和 IDE。只传入数据帧。 */
 void mxcp_can_rx_frame(const mxcp_can_frame_t *frame);
 

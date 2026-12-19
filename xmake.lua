@@ -33,7 +33,7 @@ function mxcp_library(name, defines)
         set_kind("static")
         set_group("lib")
         add_files("src/mxcp/*.c")
-        add_headerfiles("src/(mxcp/mxcp.h)", "src/(mxcp/mxcp_can.h)", "src/(mxcp/mxcp_cfg.h)",
+        add_headerfiles("src/(mxcp/mxcp.h)", "src/(mxcp/mxcp_can.h)", "src/(mxcp/mxcp_cfg.h)", "src/(mxcp/mxcp_dispatch.h)",
                         "src/(mxcp/mxcp_def.h)", "src/(mxcp/mxcp_types.h)", "port/(**.h)")
         add_includedirs("src", "port", {public = true})
         if defines and #defines > 0 then
@@ -60,7 +60,7 @@ mxcp_library("mxcp_min", {"MXCP_ENABLE_DAQ=0", "MXCP_ENABLE_STIM=0", "MXCP_ENABL
 if not is_plat("cross") then
     -- 小上传缓冲区、无发送队列、无 PID 丢帧位，核对裁剪后的行为和能力应答。
     mxcp_library("mxcp_limits", {"MXCP_MAX_UPLOAD=32", "MXCP_DAQ_TX_QUEUE=0", "MXCP_DAQ_OVERLOAD_PID=0", "MXCP_STIM_QUEUE=0",
-                                "MXCP_ENABLE_MASTER_BLOCK_MODE=1", "MXCP_BLOCK_MAX_BS=32"})
+                                "MXCP_ENABLE_MASTER_BLOCK_MODE=1", "MXCP_BLOCK_MAX_BS=32", "MXCP_DISPATCH_CAPACITY=3"})
     -- 临界区用 tests 目录里的模拟中断状态实现。
     mxcp_library("mxcp_port", {'MXCP_USER_CONFIG="sim_port.h"'})
     target("mxcp_port")
