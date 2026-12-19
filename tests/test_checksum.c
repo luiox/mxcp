@@ -10,7 +10,7 @@
  */
 #include "test_util.h"
 
-#include "../src/mxcp_priv.h"
+#include "mxcp/mxcp_priv.h"
 
 /* 32 字节样本：1 到 16，241 到 255，再加一个 0 */
 static const uint8_t sample[32] = {

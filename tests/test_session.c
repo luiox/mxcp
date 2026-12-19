@@ -111,7 +111,7 @@ void test_session(void)
     /* GET_COMM_MODE_INFO */
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
     optional = MXCP_CMO_MASTER_BLOCK_MODE;
-    max_bs = 255u;
+    max_bs = MXCP_BLOCK_MAX_BS;
 #endif
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_GET_COMM_MODE_INFO);
@@ -295,6 +295,8 @@ void test_session(void)
     CMD_U8(MXCP_CMD_SYNCH);
     EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
     CHECK_EQ(mxcp_is_cmd_pending(), 0u);
+    sim_read_status(&status, NULL);
+    CHECK_EQ(status, 0u);
     /* 重复 CONNECT 不覆盖异步命令的应答。 */
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_SET_REQUEST);
@@ -313,8 +315,18 @@ void test_session(void)
     EXP_U8(MXCP_PID_RES);
     EXPECT_ASYNC_REPLY();
     CHECK_EQ(mxcp_is_cmd_pending(), 0u);
-    sim_pending_mode = 0u;
+#else
+    /* 关闭异步功能时，回调误报 PENDING 也不能卡住会话。 */
+    sim_pending_mode = 1u;
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SET_REQUEST);
+    CMD_U8(MXCP_SS_STORE_CAL_REQ);
+    EXPECT_ERR(MXCP_ERR_GENERIC);
+    CHECK_EQ(mxcp_is_cmd_pending(), 0u);
+    sim_read_status(&status, NULL);
+    CHECK_EQ(status, 0u);
 #endif
+    sim_pending_mode = 0u;
 
     /* 应用主动发事件 */
     sim_tx_count = 0u;

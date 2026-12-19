@@ -136,62 +136,77 @@ uint8_t mxcp_mta_write(const uint8_t *src, uint32_t len)
 void mxcp_mem_reset(void)
 {
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
-    mxcp.block_active = 0u;
-    mxcp.block_total = 0u;
-    mxcp.block_done = 0u;
+    mxcp.block_next = 0u;
+    mxcp.block_remaining = 0u;
 #endif
     (void)memset(&mxcp.mta, 0, sizeof(mxcp.mta));
 }
 
 /* ---------------- 主机块模式 ---------------- */
 
-/*
- * 主机块模式：DOWNLOAD 或 PROGRAM 的 N 字段给的是整块的总字节数（大于单个命令包装得下的数量），
- * 后面跟若干 DOWNLOAD_NEXT 或 PROGRAM_NEXT，收满总字节数才回复。
- */
-void mxcp_block_cancel(void)
+/* N 为首包的总长度或续包的长度上限。只把有效数据交给应用，不写入帧尾填充。 */
+uint8_t mxcp_chunk_size(const uint8_t *cto, uint16_t len, uint16_t *size)
+{
+    uint16_t available;
+    uint8_t n;
+    if (len < 2u) {
+#if MXCP_ENABLE_MASTER_BLOCK_MODE
+        mxcp.block_next = 0u;
+#endif
+        return MXCP_ERR_CMD_SYNTAX;
+    }
+    n = cto[1];
+    available = (uint16_t)(len - 2u);
+#if MXCP_ENABLE_MASTER_BLOCK_MODE
+    if ((cto[0] == MXCP_CMD_DOWNLOAD_NEXT) || (cto[0] == MXCP_CMD_PROGRAM_NEXT)) {
+        if (mxcp.block_next != cto[0]) {
+            return MXCP_ERR_SEQUENCE;
+        }
+        if ((n != 0u) && (n < available)) {
+            available = n;
+        }
+        if (available > mxcp.block_remaining) {
+            available = mxcp.block_remaining;
+        }
+        if (available == 0u) {
+            mxcp.block_next = 0u;
+            return MXCP_ERR_CMD_SYNTAX;
+        }
+        *size = available;
+        return MXCP_OK;
+    }
+    if (n > (mxcp.cfg->transport->max_cto - 2u)) {
+        if (available == 0u) {
+            return MXCP_ERR_CMD_SYNTAX;
+        }
+        mxcp.block_next = (cto[0] == MXCP_CMD_DOWNLOAD) ? MXCP_CMD_DOWNLOAD_NEXT : MXCP_CMD_PROGRAM_NEXT;
+        mxcp.block_remaining = n;
+        *size = available;
+        return MXCP_OK;
+    }
+#endif
+    if (available < n) {
+        return MXCP_ERR_CMD_SYNTAX;
+    }
+    *size = n;
+    return MXCP_OK;
+}
+
+int mxcp_chunk_result(uint8_t err, uint16_t size)
 {
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
-    mxcp.block_active = 0u;
+    if (mxcp.block_next != 0u) {
+        if ((err == MXCP_OK) && (size < mxcp.block_remaining)) {
+            mxcp.block_remaining = (uint8_t)(mxcp.block_remaining - size);
+            return MXCP_PROC_NO_REPLY;
+        }
+        mxcp.block_next = 0u;
+    }
+#else
+    MXCP_UNUSED(size);
 #endif
+    return (int)err;
 }
-
-#if MXCP_ENABLE_MASTER_BLOCK_MODE
-void mxcp_block_start(uint32_t total, uint32_t got)
-{
-    mxcp.block_active = 1u;
-    mxcp.block_total = total;
-    mxcp.block_done = got;
-}
-
-/* 收满返回 1，还没收满返回 0 */
-uint8_t mxcp_block_progress(uint32_t got)
-{
-    mxcp.block_done += got;
-    if (mxcp.block_done >= mxcp.block_total) {
-        mxcp.block_active = 0u;
-        return 1u;
-    }
-    return 0u;
-}
-
-/*
- * 块模式下一包算多少字节数据。got 是帧里 N 后面的字节数，总线上补齐的字节也算在里面，
- * 所以 N 不为 0 时不超过 N，并且不超过块里剩下的字节数：最后一条里补齐的字节不是数据，不能写进去。
- */
-uint16_t mxcp_block_take(uint8_t n, uint16_t got)
-{
-    uint32_t take = got;
-    uint32_t remaining = mxcp.block_total - mxcp.block_done;
-    if ((n != 0u) && ((uint32_t)n < take)) {
-        take = n;
-    }
-    if (take > remaining) {
-        take = remaining;
-    }
-    return (uint16_t)take;
-}
-#endif
 
 /* ---------------- 命令 ---------------- */
 
@@ -208,6 +223,12 @@ static int cmd_set_mta(const uint8_t *cto, uint16_t len)
     return MXCP_PROC_OK;
 }
 
+/* UPLOAD 和 SHORT_UPLOAD 的回复都是 CTO，不占用 DAQ 的 DTO 配额。 */
+static uint8_t upload_fits(uint16_t n)
+{
+    return (uint8_t)((n <= MXCP_MAX_UPLOAD) && (n <= mxcp_resp_room()));
+}
+
 /* UPLOAD: [F5][元素个数]，数据从传输地址读出 */
 static int cmd_upload(const uint8_t *cto, uint16_t len)
 {
@@ -217,7 +238,7 @@ static int cmd_upload(const uint8_t *cto, uint16_t len)
         return MXCP_ERR_CMD_SYNTAX;
     }
     n = cto[1];
-    if ((uint32_t)(1u + n) > mxcp.cfg->transport->max_dto) {
+    if (upload_fits(n) == 0u) {
         return MXCP_ERR_OUT_OF_RANGE; /* 回复一帧装不下 */
     }
     r = mxcp_mta_read(&mxcp.resp[mxcp.resp_len], n);
@@ -238,7 +259,7 @@ static int cmd_short_upload(const uint8_t *cto, uint16_t len)
         return MXCP_ERR_CMD_SYNTAX;
     }
     n = cto[1];
-    if ((uint16_t)n > (uint16_t)(mxcp.cfg->transport->max_cto - 1u)) {
+    if (upload_fits(n) == 0u) {
         return MXCP_ERR_OUT_OF_RANGE;
     }
     a.ext = cto[3];
@@ -254,71 +275,19 @@ static int cmd_short_upload(const uint8_t *cto, uint16_t len)
     return MXCP_PROC_OK;
 }
 
-/*
- * DOWNLOAD: [F0][N][数据]
- * 不开块模式时 N 是本包字节数。开了块模式，N 大于单个命令包装得下的数量时表示整块总字节数，
- * 后面的 DOWNLOAD_NEXT 不看 N，按实际收到的字节数累加。
- */
-static int cmd_download(const uint8_t *cto, uint16_t len, uint8_t is_next)
+/* DOWNLOAD / DOWNLOAD_NEXT: [F0 / EF][N][数据] */
+static int cmd_download(const uint8_t *cto, uint16_t len)
 {
-    const uint16_t max_data = (uint16_t)(mxcp.cfg->transport->max_cto - 2u);
-    uint8_t n;
-    uint16_t got;
-    uint8_t r;
-    uint8_t err;
-
-#if !MXCP_ENABLE_MASTER_BLOCK_MODE
-    if (is_next != 0u) {
-        return MXCP_ERR_CMD_UNKNOWN; /* 不开块模式就没有 DOWNLOAD_NEXT */
-    }
-#endif
-    if (len < 2u) {
-        return MXCP_ERR_CMD_SYNTAX;
-    }
-    n = cto[1];
-    got = (uint16_t)(len - 2u);
-#if MXCP_ENABLE_MASTER_BLOCK_MODE
-    if (is_next != 0u) {
-        if (mxcp.block_active == 0u) {
-            return MXCP_ERR_SEQUENCE;
-        }
-        got = mxcp_block_take(n, got);
-        if (got == 0u) {
-            mxcp.block_active = 0u; /* 这一包没有数据，块作废 */
-            return MXCP_ERR_CMD_SYNTAX;
-        }
-    } else if (n > max_data) {
-        /* 新的块，N 是整块总字节数 */
-        if (got > n) {
-            return MXCP_ERR_CMD_SYNTAX;
-        }
-        mxcp_block_start(n, 0u);
-    } else
-#endif
-    {
-        /* 总线上帧可能被补齐过，数据长度以 N 为准 */
-        if ((got < n) || (n > max_data)) {
-            return MXCP_ERR_CMD_SYNTAX;
-        }
-        got = n;
-    }
-
-    err = mxcp_check_resource(MXCP_RES_CAL_PAG);
+    uint16_t size;
+    uint8_t err = mxcp_chunk_size(cto, len, &size);
     if (err != MXCP_OK) {
-        mxcp_block_cancel();
         return (int)err;
     }
-    r = mxcp_mta_write(&cto[2], got);
-    if (r != MXCP_OK) {
-        mxcp_block_cancel();
-        return (int)r;
+    err = mxcp_check_resource(MXCP_RES_CAL_PAG);
+    if (err == MXCP_OK) {
+        err = mxcp_mta_write(&cto[2], size);
     }
-#if MXCP_ENABLE_MASTER_BLOCK_MODE
-    if (mxcp.block_active != 0u) {
-        return (mxcp_block_progress(got) != 0u) ? MXCP_PROC_OK : MXCP_PROC_NO_REPLY;
-    }
-#endif
-    return MXCP_PROC_OK;
+    return mxcp_chunk_result(err, size);
 }
 
 /* DOWNLOAD_MAX: [EE][数据]，固定 max_cto - 1 字节 */
@@ -459,9 +428,10 @@ int mxcp_mem_cmd(const uint8_t *cto, uint16_t len)
     case MXCP_CMD_SHORT_UPLOAD:
         return cmd_short_upload(cto, len);
     case MXCP_CMD_DOWNLOAD:
-        return cmd_download(cto, len, 0u);
+#if MXCP_ENABLE_MASTER_BLOCK_MODE
     case MXCP_CMD_DOWNLOAD_NEXT:
-        return cmd_download(cto, len, 1u);
+#endif
+        return cmd_download(cto, len);
     case MXCP_CMD_DOWNLOAD_MAX:
         return cmd_download_max(cto, len);
     case MXCP_CMD_SHORT_DOWNLOAD:

@@ -302,12 +302,39 @@ void mxcp_daq_start_deferred(void)
     count_running();
 }
 
+#if MXCP_DAQ_TX_QUEUE > 0
+/* PID 可以在停表后立即复用。原地压紧环形队列，保留其他列表的帧序。 */
+static void discard_queued(uint16_t list)
+{
+    mxcp_daq_t *d = &mxcp.daq;
+    uint16_t i;
+    uint8_t kept = 0u;
+    for (i = 0u; i < d->q_count; i++) {
+        uint8_t from = (uint8_t)((d->q_head + i) % MXCP_DAQ_TX_QUEUE);
+        uint8_t to = (uint8_t)((d->q_head + kept) % MXCP_DAQ_TX_QUEUE);
+        if (d->q_list[from] == list) {
+            continue;
+        }
+        if (to != from) {
+            d->q_list[to] = d->q_list[from];
+            d->q_len[to] = d->q_len[from];
+            (void)memcpy(d->q_frame[to], d->q_frame[from], d->q_len[from]);
+        }
+        kept++;
+    }
+    d->q_count = kept;
+}
+#endif
+
 static void list_stop(mxcp_list_t *l)
 {
     mxcp_critical_t saved;
     uint8_t o;
     MXCP_CRITICAL_ENTER(saved);
     l->flags = (uint8_t)(l->flags & (uint8_t)~(MXCP_DAQ_RUNNING | MXCP_DAQ_SELECTED));
+#if MXCP_DAQ_TX_QUEUE > 0
+    discard_queued((uint16_t)(l - mxcp.daq.lists));
+#endif
     MXCP_CRITICAL_LEAVE(saved);
     l->overload = 0u;
     /* 还没等到事件的激励数据作废 */
@@ -323,15 +350,16 @@ static void list_stop(mxcp_list_t *l)
 void mxcp_daq_stop_all(void)
 {
     uint16_t i;
+#if MXCP_DAQ_TX_QUEUE > 0
+    /* 全部停止时无需为每个列表重复搬移队列。 */
+    mxcp.daq.q_count = 0u;
+    mxcp.daq.q_head = 0u;
+#endif
     for (i = 0u; i < mxcp.daq.list_count; i++) {
         list_stop(&mxcp.daq.lists[i]);
     }
     mxcp.daq.start_mask = 0u;
     mxcp.daq.running = 0u;
-#if MXCP_DAQ_TX_QUEUE > 0
-    mxcp.daq.q_count = 0u;
-    mxcp.daq.q_head = 0u;
-#endif
 }
 
 /* 清空动态配置。测量在运行时不动 */
@@ -354,11 +382,12 @@ void mxcp_daq_reset(void)
 static void daq_tx(mxcp_list_t *l, const uint8_t *frame, uint16_t len, uint16_t index)
 {
     const mxcp_transport_t *tl = mxcp.cfg->transport;
+#if MXCP_DAQ_TX_QUEUE > 0
     mxcp_critical_t saved;
-    if ((tl->send_daq != NULL) && (tl->send_daq(frame, len, index) == 0u)) {
+    /* 发送器恢复时，不能让新样本越过仍在等待重试的旧样本。 */
+    if ((mxcp.daq.q_count == 0u) && (tl->send_daq != NULL) && (tl->send_daq(frame, len, index) == 0u)) {
         return;
     }
-#if MXCP_DAQ_TX_QUEUE > 0
     MXCP_CRITICAL_ENTER(saved);
     if (mxcp.daq.q_count < MXCP_DAQ_TX_QUEUE) {
         uint8_t slot = (uint8_t)((mxcp.daq.q_head + mxcp.daq.q_count) % MXCP_DAQ_TX_QUEUE);
@@ -371,10 +400,15 @@ static void daq_tx(mxcp_list_t *l, const uint8_t *frame, uint16_t len, uint16_t 
     }
     MXCP_CRITICAL_LEAVE(saved);
 #else
-    MXCP_UNUSED(index);
-    MXCP_UNUSED(saved);
+    if ((tl->send_daq != NULL) && (tl->send_daq(frame, len, index) == 0u)) {
+        return;
+    }
 #endif
+#if MXCP_DAQ_OVERLOAD_PID
     l->overload = 1u;
+#else
+    MXCP_UNUSED(l);
+#endif
 }
 
 void mxcp_daq_flush(void)
@@ -421,10 +455,12 @@ static uint16_t sample_odt(mxcp_list_t *l, uint8_t odt_index, uint32_t now, uint
 
     if ((l->flags & MXCP_DAQ_PID_OFF) == 0u) {
         frame[0] = (uint8_t)(l->first_pid + odt_index);
+#if MXCP_DAQ_OVERLOAD_PID
         if (l->overload != 0u) {
             frame[0] |= 0x80u; /* 告诉上位机：上一帧丢了 */
             l->overload = 0u;
         }
+#endif
         n = 1u;
     }
     if ((odt_index == 0u) && ((l->flags & MXCP_DAQ_TIMESTAMP) != 0u)) {

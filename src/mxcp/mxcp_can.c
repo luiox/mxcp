@@ -230,6 +230,9 @@ void mxcp_can_init(const mxcp_can_cfg_t *cfg)
     can_xcp_cfg = cfg->xcp;
     can_xcp_cfg.transport = &can_transport;
     mxcp_init(&can_xcp_cfg);
+    if (mxcp.cfg == NULL) {
+        can_state.cfg = NULL; /* 协议配置无效时也不响应广播发现 */
+    }
 }
 
 void mxcp_can_rx(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd)

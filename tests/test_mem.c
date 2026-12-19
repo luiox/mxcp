@@ -8,7 +8,7 @@
 #include "test_util.h"
 
 #if MXCP_ENABLE_CHECKSUM
-#include "../src/mxcp_priv.h"
+#include "mxcp/mxcp_priv.h"
 #endif
 
 static void set_mta(uint32_t addr)
@@ -245,6 +245,25 @@ void test_mem(void)
         CMD_U8(0u);
         CMD_U8(0u);
         EXPECT_ERR(MXCP_ERR_SEQUENCE);
+
+        /* 不同命令族的续包不能接管当前块，错误后不能继续写。 */
+        set_mta(SIM_RAM_BASE + 380u);
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_DOWNLOAD);
+        CMD_U8(20u);
+        CMD_BYTES(pattern, max_data);
+        EXPECT_SILENT();
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_PROGRAM_NEXT);
+        CMD_U8(1u);
+        CMD_U8(0x77u);
+        EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_DOWNLOAD_NEXT);
+        CMD_U8(1u);
+        CMD_U8(0x77u);
+        EXPECT_ERR(MXCP_ERR_SEQUENCE);
+        CHECK_EQ(sim_ram[380u + max_data], (uint8_t)(380u + max_data));
 
         /* 写不进去：回错误，块作废 */
         set_mta(SIM_FLASH_BASE);

@@ -90,9 +90,9 @@ typedef struct {
  * 协议栈把它放进错误包回给上位机。不需要的回调填 NULL。
  */
 typedef struct {
-    /* 读存储器：从 addr 读 len 字节到 dst。填 NULL 时协议栈直接按地址读，地址扩展必须是 0 */
+    /* 读存储器：从 addr 读 len 字节到 dst。填 NULL 默认拒绝读取，见 MXCP_DIRECT_MEMORY_ACCESS */
     uint8_t (*read_mem)(mxcp_addr_t addr, uint8_t *dst, uint32_t len);
-    /* 写存储器：把 src 的 len 字节写到 addr。填 NULL 时协议栈直接按地址写，地址扩展必须是 0 */
+    /* 写存储器：把 src 的 len 字节写到 addr。填 NULL 默认拒绝写入，见 MXCP_DIRECT_MEMORY_ACCESS */
     uint8_t (*write_mem)(mxcp_addr_t addr, const uint8_t *src, uint32_t len);
     /* 当前时间戳，单位由配置里的时间戳单位决定。填 NULL 时时间戳恒为 0 */
     uint32_t (*get_timestamp)(void);
@@ -143,13 +143,13 @@ typedef struct {
     uint16_t max_dto; /* 数据包最大长度，含 PID */
     uint8_t version_major; /* 传输层规范版本 */
     uint8_t version_minor;
-    /* 发送回复、错误包、事件包、服务请求包。data[0] 是 PID，len 可以大于 max_dto，由传输层分段 */
+    /* 发送回复、错误包、事件包、服务请求包。data[0] 是 PID，len 不超过 max_cto，返回前须复制数据 */
     void (*send_response)(const uint8_t *data, uint16_t len);
     /* 发送一帧测量数据，len 不超过 max_dto。返回 0 表示已发出，1 表示发送忙 */
     uint8_t (*send_daq)(const uint8_t *data, uint16_t len, uint16_t daq_list);
     /*
      * 传输层专用命令 0xF2。cto 是整条命令，len 是长度。把回复数据写到 resp（不含 PID），
-     * 长度写到 resp_len，最大 255 字节。返回错误码，0 表示成功。
+     * 长度写到 resp_len，最多写 max_cto - 1 字节。返回错误码，0 表示成功。
      */
     uint8_t (*transport_cmd)(const uint8_t *cto, uint16_t len, uint8_t *resp, uint16_t *resp_len);
 } mxcp_transport_t;
@@ -169,7 +169,8 @@ typedef struct {
     uint8_t protected_resources; /* MXCP_RES_xxx 的组合，这些资源需要种子和密钥 */
 } mxcp_cfg_t;
 
-/* 初始化，会断开已有连接并清空测量配置 */
+/* 初始化并清空会话。cfg 和所引用的表须持续有效。NULL 或无效配置使协议层停用。
+ * max_cto 范围为 8 至 min(255, max(64, MXCP_MAX_UPLOAD + 1))，包含 PID。 */
 void mxcp_init(const mxcp_cfg_t *cfg);
 
 /*
@@ -195,12 +196,13 @@ void mxcp_main_function(void);
 void mxcp_event(uint16_t event_channel);
 
 /*
- * 回调返回 MXCP_PENDING 之后，用这个函数告诉协议栈命令做完了。err 为 0 表示成功。
+ * 启用 MXCP_ENABLE_CMD_PENDING 且回调返回 MXCP_PENDING 后，对当前命令报告一次结果。
+ * err 为 0 表示成功。SYNCH、断开或重新初始化后，应用必须丢弃原操作的完成通知。
  * 不要在中断里调用，也不要和 mxcp_rx() 同时调用。
  */
 void mxcp_cmd_done(uint8_t err);
 
-/* 主动发事件包。code 是 MXCP_EV_xxx，info 可以为 NULL */
+/* 主动发事件包。code 是 MXCP_EV_xxx，info 可以为 NULL。有效数据超过 max_cto - 2 时不发送。 */
 void mxcp_send_event(uint8_t code, const uint8_t *info, uint8_t len);
 
 /* 主动发服务请求包。num 是 MXCP_SERV_xxx，data 可以为 NULL */

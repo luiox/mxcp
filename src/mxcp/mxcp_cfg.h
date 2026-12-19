@@ -24,7 +24,7 @@
 #define MXCP_VERSION_MINOR 1
 #endif
 
-/* 单次传输的最大字节数。UPLOAD 一次最多取 255 字节，所以响应缓冲区按 256 算 */
+/* 单次 UPLOAD / SHORT_UPLOAD 的字节上限，实际还受 MAX_CTO - 1 限制。 */
 #ifndef MXCP_MAX_UPLOAD
 #define MXCP_MAX_UPLOAD 255
 #endif
@@ -75,7 +75,7 @@
 #ifndef MXCP_ENABLE_MASTER_BLOCK_MODE
 #define MXCP_ENABLE_MASTER_BLOCK_MODE 0
 #endif
-/* 主机块模式下告诉上位机的一个块的最大字节数（MAX_BS） */
+/* 主机块模式下向上位机报告的每块最大报文数（MAX_BS），不含应答 */
 #ifndef MXCP_BLOCK_MAX_BS
 #define MXCP_BLOCK_MAX_BS 255
 #endif
@@ -159,9 +159,9 @@
 #define MXCP_DAQ_FRAME_MAX 64
 #endif
 
-/* 没有设置回调函数时，是否允许协议栈直接按地址访问存储器（地址扩展必须为 0） */
+/* 默认拒绝没有回调的读写。仅在明确允许直接寻址的系统中启用，地址扩展必须为 0。 */
 #ifndef MXCP_DIRECT_MEMORY_ACCESS
-#define MXCP_DIRECT_MEMORY_ACCESS 1
+#define MXCP_DIRECT_MEMORY_ACCESS 0
 #endif
 
 #endif /* MXCP_CFG_H */

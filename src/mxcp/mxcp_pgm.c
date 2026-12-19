@@ -36,7 +36,8 @@ static void pgm_notify_end(void)
 /* 会话结束时调用：刷写还在进行就通知应用 */
 void mxcp_pgm_reset(void)
 {
-    mxcp.pgm_pending = 0u;
+    mxcp.pgm_start_pending = 0u;
+    mxcp.pgm_pending_bytes = 0u;
     if (mxcp.pgm_active == 0u) {
         return;
     }
@@ -46,8 +47,12 @@ void mxcp_pgm_reset(void)
 
 void mxcp_pgm_finish(uint8_t err)
 {
-    if (mxcp.pgm_pending != 0u) {
-        mxcp.pgm_pending = 0u;
+    if ((err == MXCP_OK) && (mxcp.pgm_pending_bytes != 0u)) {
+        mxcp_mta_skip(mxcp.pgm_pending_bytes);
+    }
+    mxcp.pgm_pending_bytes = 0u;
+    if (mxcp.pgm_start_pending != 0u) {
+        mxcp.pgm_start_pending = 0u;
         if (err == MXCP_OK) {
             mxcp.pgm_active = 1u;
             mxcp_notify(MXCP_NOTIFY_PGM_START);
@@ -80,7 +85,7 @@ static int cmd_program_start(void)
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
     mxcp_resp_u8(MXCP_PGM_COMM_MASTER_BLOCK_MODE);
     mxcp_resp_u8((uint8_t)mxcp.cfg->transport->max_cto);
-    mxcp_resp_u8(255u); /* MAX_BS_PGM */
+    mxcp_resp_u8(MXCP_BLOCK_MAX_BS); /* MAX_BS_PGM */
     mxcp_resp_u8(0u);   /* MIN_ST_PGM */
     mxcp_resp_u8(0u);   /* QUEUE_SIZE_PGM */
 #else
@@ -95,7 +100,7 @@ static int cmd_program_start(void)
         return (int)err;
     }
     if (err == MXCP_PENDING) {
-        mxcp.pgm_pending = 1u; /* 应用报成功后才进入刷写状态 */
+        mxcp.pgm_start_pending = 1u; /* 应用报成功后才进入刷写状态 */
         return (int)MXCP_PENDING;
     }
     mxcp.pgm_active = 1u;
@@ -136,17 +141,27 @@ static int cmd_program_clear(const uint8_t *cto, uint16_t len)
     return (err == MXCP_OK) ? MXCP_PROC_OK : ((err == MXCP_PENDING) ? (int)MXCP_PENDING : (int)err);
 }
 
+/* 普通编程和满帧编程共用同一套地址提交规则。 */
+static uint8_t program_data(const uint8_t *data, uint16_t len)
+{
+    uint8_t err = mxcp.cfg->callbacks->pgm_program(mxcp.mta.addr, data, len);
+    if (err == MXCP_OK) {
+        mxcp_mta_skip(len);
+    } else if (err == MXCP_PENDING) {
+        mxcp.pgm_pending_bytes = len;
+    }
+    return err;
+}
+
 /*
  * PROGRAM / PROGRAM_NEXT: [D0 / CA][N][数据]
  * 主机块模式的规则和 DOWNLOAD 一样：第一条的 N 是整块总字节数，后面用 PROGRAM_NEXT 接着发。
  */
-static int cmd_program(const uint8_t *cto, uint16_t len, uint8_t is_next)
+static int cmd_program(const uint8_t *cto, uint16_t len)
 {
     const mxcp_callbacks_t *cb = mxcp.cfg->callbacks;
-    const uint16_t max_data = (uint16_t)(mxcp.cfg->transport->max_cto - 2u);
+    uint16_t size;
     uint8_t err = mxcp_check_resource(MXCP_RES_PGM);
-    uint8_t n;
-    uint16_t got;
     if (err != MXCP_OK) {
         return (int)err;
     }
@@ -156,61 +171,17 @@ static int cmd_program(const uint8_t *cto, uint16_t len, uint8_t is_next)
     if ((cb == NULL) || (cb->pgm_program == NULL)) {
         return MXCP_ERR_CMD_UNKNOWN;
     }
-    if (len < 2u) {
-        return MXCP_ERR_CMD_SYNTAX;
-    }
     if (mxcp.mta.is_ptr != 0u) {
         return MXCP_ERR_ACCESS_DENIED;
     }
-#if !MXCP_ENABLE_MASTER_BLOCK_MODE
-    MXCP_UNUSED(is_next); /* 不开块模式时 PROGRAM_NEXT 在入口就被拒了，到不了这里 */
-#endif
-    n = cto[1];
-    got = (uint16_t)(len - 2u);
-#if MXCP_ENABLE_MASTER_BLOCK_MODE
-    if (is_next != 0u) {
-        if (mxcp.block_active == 0u) {
-            return MXCP_ERR_SEQUENCE;
-        }
-        got = mxcp_block_take(n, got);
-        if (got == 0u) {
-            mxcp.block_active = 0u; /* 这一包没有数据，块作废 */
-            return MXCP_ERR_CMD_SYNTAX;
-        }
-    } else if (n > max_data) {
-        /* 新的块，N 是整块总字节数 */
-        if (got > n) {
-            return MXCP_ERR_CMD_SYNTAX;
-        }
-        mxcp_block_start(n, 0u);
-    } else
-#endif
-    {
-        /* 总线上帧可能被补齐过，数据长度以 N 为准 */
-        if ((got < n) || (n > max_data)) {
-            return MXCP_ERR_CMD_SYNTAX;
-        }
-        got = n;
+    err = mxcp_chunk_size(cto, len, &size);
+    if (err != MXCP_OK) {
+        return (int)err;
     }
-    if (got != 0u) {
-        err = cb->pgm_program(mxcp.mta.addr, &cto[2], got);
-        if ((err != MXCP_OK) && (err != MXCP_PENDING)) {
-            mxcp_block_cancel();
-            return (int)err;
-        }
-        /* 传输地址跟着数据往后走，包括应用稍后才做完的情况 */
-        mxcp_mta_skip(got);
+    if (size != 0u) {
+        err = program_data(&cto[2], size);
     }
-    if (err == MXCP_PENDING) {
-        mxcp_block_cancel();
-        return (int)MXCP_PENDING;
-    }
-#if MXCP_ENABLE_MASTER_BLOCK_MODE
-    if (mxcp.block_active != 0u) {
-        return (mxcp_block_progress(got) != 0u) ? MXCP_PROC_OK : MXCP_PROC_NO_REPLY;
-    }
-#endif
-    return MXCP_PROC_OK;
+    return mxcp_chunk_result(err, size);
 }
 
 /* PROGRAM_MAX: [C9][数据]，固定 max_cto - 1 字节 */
@@ -234,12 +205,7 @@ static int cmd_program_max(const uint8_t *cto, uint16_t len)
     if (mxcp.mta.is_ptr != 0u) {
         return MXCP_ERR_ACCESS_DENIED;
     }
-    err = cb->pgm_program(mxcp.mta.addr, &cto[1], n);
-    if (err != MXCP_OK) {
-        return (err == MXCP_PENDING) ? (int)MXCP_PENDING : (int)err;
-    }
-    mxcp_mta_skip(n);
-    return MXCP_PROC_OK;
+    return (int)program_data(&cto[1], n);
 }
 
 /*
@@ -340,11 +306,10 @@ int mxcp_pgm_cmd(const uint8_t *cto, uint16_t len)
     case MXCP_CMD_PROGRAM_CLEAR:
         return cmd_program_clear(cto, len);
     case MXCP_CMD_PROGRAM:
-        return cmd_program(cto, len, 0u);
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
     case MXCP_CMD_PROGRAM_NEXT:
-        return cmd_program(cto, len, 1u);
 #endif
+        return cmd_program(cto, len);
     case MXCP_CMD_PROGRAM_MAX:
         return cmd_program_max(cto, len);
     case MXCP_CMD_PROGRAM_RESET:

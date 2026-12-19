@@ -9,7 +9,13 @@ mxcp 是用于 MCU 固件的 ASAM MCD‑1 XCP 从站协议栈。库源码兼容 
 | 刷写 | 应用回调负责 Flash 操作，支持主机块模式和异步命令完成通知 |
 | CAN | 经典 CAN、CAN FD、可选广播发现、DAQ CAN ID 查询和配置 |
 
-源码结构和兼容范围见[协议说明](docs/protocol.md)，工具链和板级接线见[移植指南](docs/porting.md)。
+[协议实现与联调](docs/protocol.md) 用 `host_demo` 的实际报文说明连接、标定、动态测量和异步刷写。[移植指南](docs/porting.md) 说明源码接入、工具链配置、驱动约定和板端排查方法。
+
+## 从原目录迁移
+
+源码和头文件已合并到 `src/mxcp/`。直接集成时编译 `src/mxcp/*.c`，将头文件搜索路径从 `include/` 改为 `src/`，保留 `port/`。应用仍使用 `#include <mxcp/mxcp_can.h>` 或 `#include <mxcp/mxcp.h>`。通过 xmake 的 `add_deps("mxcp")` 引用库时，路径和配置宏由目标传递。
+
+**内存访问默认值变更：** `MXCP_DIRECT_MEMORY_ACCESS` 从 `1` 改为 `0`。原先依靠空回调直接访问 MCU 地址的工程需要实现 `read_mem`、`write_mem`；确实需要旧行为时才显式设为 `1`。已有回调优先于此开关。
 
 ## 主机构建与测试
 
@@ -22,7 +28,9 @@ xmake build -P . host_demo
 xmake run -P . host_demo
 ```
 
-`xmake test` 运行默认、大端、主机块模式、最小配置和模拟临界区五组测试。将 `-m debug` 换为 `-m release` 可验证优化构建。
+`xmake test` 运行默认、大端、主机块模式、最小配置、模拟临界区和受限配置六组测试。`mxcp_limits` 将单次上传限制为 32 字节，同时关闭 DAQ 队列和 PID 丢帧位。将 `-m debug` 换为 `-m release` 可验证优化构建。
+
+`host_demo` 只使用模拟 CAN 和 Flash。成功时末行是 `0 处不符合预期`。可先对照 [CONNECT 与 GET_STATUS 报文](docs/protocol.md#建立会话与识别报文)，再查看 [DAQ 分配与采样](docs/protocol.md#动态-daq从分配到收到第一帧)。
 
 ## 交叉构建
 
@@ -38,7 +46,7 @@ xmake run -P . host_demo
 
 ## 裁剪与集成
 
-配置默认值集中在 [`include/mxcp/mxcp_cfg.h`](include/mxcp/mxcp_cfg.h)。通过编译宏裁剪 PAG、DAQ、STIM、PGM、校验和、Seed & Key、异步命令等功能。将 `MXCP_USER_CONFIG` 指向项目配置头，让库、板级适配和应用使用相同的配置。`mxcp_min` 展示了精简构建。
+配置默认值集中在 [`src/mxcp/mxcp_cfg.h`](src/mxcp/mxcp_cfg.h)。通过编译宏裁剪 PAG、DAQ、STIM、PGM、校验和、Seed & Key、异步命令等功能。将 `MXCP_USER_CONFIG` 指向项目配置头，让库、板级适配和应用使用相同的配置。`mxcp_min` 展示了精简构建。
 
 目标工程实现 [`examples/common/board.h`](examples/common/board.h) 的板级接口，并根据需要填写 `mxcp_callbacks_t`。优先把 CAN RX、周期任务、DAQ 触发和异步完成通知串行送到同一个协议上下文。A2L 的 CAN ID、事件、时间戳和地址映射应与固件配置一致。
 

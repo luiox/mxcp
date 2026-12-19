@@ -529,9 +529,11 @@ void test_daq(void)
     sim_set_daq_mode(0u, 0u, 0u, 1u);
     sim_daq_start(0u, 0u);
     sim_tx_busy = 0xFFu;
+#if MXCP_DAQ_TX_QUEUE > 0
     for (i = 0u; i < (uint8_t)(MXCP_DAQ_TX_QUEUE / 2u); i++) {
         mxcp_event(0u);
     }
+#endif
     mxcp_event(0u); /* 这次的两帧都发不出去，队列也满了 */
     sim_tx_busy = 0u;
     sim_tx_count = 0u;
@@ -541,7 +543,7 @@ void test_daq(void)
     mxcp_event(0u);
     CHECK_EQ(sim_tx_count, 2u);
     EXP_BEGIN();
-    EXP_U8(0x80u);
+    EXP_U8(MXCP_DAQ_OVERLOAD_PID ? 0x80u : 0u);
     EXP_BYTES(&sim_ram[16], 2u);
     EXPECT_FRAME(0u, SIM_SLAVE_ID);
     /* 第二个 ODT 不带丢帧标志：丢帧标志只加在这个列表下一个 ODT 的编号上，并且只带一次 */
@@ -613,8 +615,30 @@ void test_daq(void)
     for (i = 0u; i < 4u; i++) {
         CHECK_EQ(sim_tx[i].data[0], i);
     }
+#if MXCP_DAQ_TX_QUEUE >= 4
+    /* 驱动只忙一次时，后续 ODT 不能越过已经排队的第一帧。 */
+    sim_tx_count = 0u;
+    sim_tx_busy = 1u;
+    mxcp_event(0u);
+    mxcp_main_function();
+    CHECK_EQ(sim_tx_count, 4u);
+    for (i = 0u; i < 4u; i++) {
+        CHECK_EQ(sim_tx[i].data[0], i);
+    }
+    /* 停止单个列表时只丢弃该列表的旧帧，保留其他列表的发送顺序。 */
+    sim_tx_busy = 0xFFu;
+    mxcp_event(0u);
+    sim_tx_busy = 0u;
+#endif
     /* 停止后编号还回去，再启动拿到的是最小的空闲编号 */
     sim_daq_stop(0u);
+#if MXCP_DAQ_TX_QUEUE >= 4
+    sim_tx_count = 0u;
+    mxcp_main_function();
+    CHECK_EQ(sim_tx_count, 2u);
+    CHECK_EQ(sim_tx[0].data[0], 2u);
+    CHECK_EQ(sim_tx[1].data[0], 3u);
+#endif
     sim_daq_start(1u, 2u); /* 列表 1 没停过，编号不变 */
     sim_daq_stop(1u);
     sim_daq_start(0u, 0u);

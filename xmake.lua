@@ -32,9 +32,10 @@ function mxcp_library(name, defines)
     target(name)
         set_kind("static")
         set_group("lib")
-        add_files("src/**.c")
-        add_headerfiles("include/(mxcp/**.h)", "port/(**.h)")
-        add_includedirs("include", "port", {public = true})
+        add_files("src/mxcp/*.c")
+        add_headerfiles("src/(mxcp/mxcp.h)", "src/(mxcp/mxcp_can.h)", "src/(mxcp/mxcp_cfg.h)",
+                        "src/(mxcp/mxcp_def.h)", "src/(mxcp/mxcp_types.h)", "port/(**.h)")
+        add_includedirs("src", "port", {public = true})
         if defines and #defines > 0 then
             add_defines(defines, {public = true})
         end
@@ -57,6 +58,9 @@ mxcp_library("mxcp_block", {"MXCP_ENABLE_MASTER_BLOCK_MODE=1"})
 -- 只留存储器访问和种子密钥，其余功能全部去掉
 mxcp_library("mxcp_min", {"MXCP_ENABLE_DAQ=0", "MXCP_ENABLE_STIM=0", "MXCP_ENABLE_PAG=0", "MXCP_ENABLE_PGM=0", "MXCP_ENABLE_CHECKSUM=0", "MXCP_ENABLE_USER_CMD=0", "MXCP_ENABLE_CMD_PENDING=0"})
 if not is_plat("cross") then
+    -- 小上传缓冲区、无发送队列、无 PID 丢帧位，核对裁剪后的行为和能力应答。
+    mxcp_library("mxcp_limits", {"MXCP_MAX_UPLOAD=32", "MXCP_DAQ_TX_QUEUE=0", "MXCP_DAQ_OVERLOAD_PID=0",
+                                "MXCP_ENABLE_MASTER_BLOCK_MODE=1", "MXCP_BLOCK_MAX_BS=32"})
     -- 临界区用 tests 目录里的模拟中断状态实现。
     mxcp_library("mxcp_port", {'MXCP_USER_CONFIG="sim_port.h"'})
     target("mxcp_port")
@@ -93,9 +97,9 @@ task("tasking")
         os.mkdir(outdir)
         local archive = path.join(outdir, "libmxcp.a")
         local objects = {}
-        for _, source in ipairs(os.files("src/*.c")) do
+        for _, source in ipairs(os.files("src/mxcp/*.c")) do
             local object = path.join(outdir, path.basename(source) .. ".o")
-            local args = {"--iso=99", "--cpu=" .. cpu, "-DMXCP_PORT_AURIX_TC3XX", "-Iinclude", "-Iport", "-c", "-o", object, source}
+            local args = {"--iso=99", "--cpu=" .. cpu, "-DMXCP_PORT_AURIX_TC3XX", "-Isrc", "-Iport", "-c", "-o", object, source}
             os.vrunv(compiler, table.join(args, flags))
             table.insert(objects, object)
         end

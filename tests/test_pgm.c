@@ -9,7 +9,7 @@
 
 #if MXCP_ENABLE_PGM
 #if MXCP_ENABLE_CHECKSUM
-#include "../src/mxcp_priv.h"
+#include "mxcp/mxcp_priv.h"
 #endif
 
 static void set_mta(uint32_t addr)
@@ -32,7 +32,7 @@ static void expect_start_reply(uint8_t index)
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
     EXP_U8(MXCP_PGM_COMM_MASTER_BLOCK_MODE);
     EXP_U8((uint8_t)sim_max_cto());
-    EXP_U8(255u);
+    EXP_U8(MXCP_BLOCK_MAX_BS);
     EXP_U8(0u);
     EXP_U8(0u);
 #else
@@ -623,6 +623,26 @@ void test_pgm(void)
     CMD_U32(4u);
     EXPECT_ERR(MXCP_ERR_SEQUENCE);
 
+    /* 取消 PROGRAM_START，下一次保存请求完成时不能误入刷写状态。 */
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_PROGRAM_START);
+    (void)sim_send();
+    CHECK_EQ(mxcp_is_cmd_pending(), 1u);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SYNCH);
+    EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SET_REQUEST);
+    CMD_U8(MXCP_SS_STORE_CAL_REQ);
+    (void)sim_send();
+    CHECK_EQ(mxcp_is_cmd_pending(), 1u);
+    mxcp_cmd_done(MXCP_OK);
+    CHECK_EQ(sim_notify_last, MXCP_NOTIFY_CONNECT);
+    sim_init(0u);
+    sim_connect();
+    sim_unlock(MXCP_RES_PGM);
+    sim_pending_mode = 1u;
+
     /* 做完时报告成功：回复是 PROGRAM_START 的回复，这时才进入刷写状态 */
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_PROGRAM_START);
@@ -638,7 +658,20 @@ void test_pgm(void)
     CMD_U8(MXCP_CMD_PROGRAM_START);
     EXPECT_ERR(MXCP_ERR_PGM_ACTIVE);
 
-    /* 编程异步：回复等做完才发，传输地址在收到命令时就往后走 */
+    /* PROGRAM_MAX 异步完成后，下一次写从这批数据之后开始。 */
+    set_mta(SIM_FLASH_BASE + 200u);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_PROGRAM_MAX);
+    CMD_BYTES(buf, 7u);
+    (void)sim_send();
+    CHECK_EQ(mxcp_is_cmd_pending(), 1u);
+    mxcp_cmd_done(MXCP_OK);
+    sim_pending_mode = 0u;
+    program(values, 4u);
+    check_flash(SIM_FLASH_BASE + 207u, values, 4u);
+    sim_pending_mode = 1u;
+
+    /* 编程异步：回复等做完才发，成功后传输地址才往后走 */
     set_mta(SIM_FLASH_BASE + 16u);
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_PROGRAM);
@@ -667,6 +700,11 @@ void test_pgm(void)
     sim_tx_count = 0u;
     mxcp_cmd_done(0x24u);
     EXPECT_ASYNC_ERR(MXCP_ERR_ACCESS_DENIED);
+    /* 模拟 Flash 在回调里已经写入，不做物理回滚；重试仍应使用原地址。 */
+    sim_pending_mode = 0u;
+    program(values, 4u);
+    check_flash(SIM_FLASH_BASE + 20u, and_result, 4u);
+    sim_pending_mode = 1u;
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_SYNCH);
     EXPECT_ERR(MXCP_ERR_CMD_SYNCH);

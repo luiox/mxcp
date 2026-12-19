@@ -22,6 +22,7 @@ int main(void)
 {
     run("checksum", test_checksum);
     run("session", test_session);
+    run("transport", test_transport);
     run("mem", test_mem);
     run("seed", test_seed);
     run("daq", test_daq);

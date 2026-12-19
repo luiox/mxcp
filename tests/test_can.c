@@ -269,7 +269,7 @@ void test_can(void)
         EXP_U8(0u);
         EXP_U8(optional);
         EXP_U8(0u);
-        EXP_U8((optional & MXCP_CMO_MASTER_BLOCK_MODE) != 0u ? 255u : 0u); /* MAX_BS */
+        EXP_U8((optional & MXCP_CMO_MASTER_BLOCK_MODE) != 0u ? MXCP_BLOCK_MAX_BS : 0u); /* MAX_BS */
         EXP_U8(0u);
         EXP_U8(0u);
         EXP_U8((uint8_t)((MXCP_VERSION_MAJOR << 4) | MXCP_VERSION_MINOR));
@@ -388,6 +388,22 @@ void test_can(void)
 
     (void)memcpy(sim_ram, data, 64u);
     set_mta(SIM_RAM_BASE);
+#if MXCP_MAX_UPLOAD < 63
+    short_upload(MXCP_MAX_UPLOAD, SIM_RAM_BASE, 0u);
+    short_upload(MXCP_MAX_UPLOAD + 1u, SIM_RAM_BASE, MXCP_ERR_OUT_OF_RANGE);
+    set_mta(SIM_RAM_BASE);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_UPLOAD);
+    CMD_U8(MXCP_MAX_UPLOAD + 1u);
+    EXPECT_ERR(MXCP_ERR_OUT_OF_RANGE);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_UPLOAD);
+    CMD_U8(MXCP_MAX_UPLOAD);
+    EXP_BEGIN();
+    EXP_U8(MXCP_PID_RES);
+    EXP_BYTES(data, MXCP_MAX_UPLOAD);
+    EXPECT_REPLY();
+#else
     short_upload(63u, SIM_RAM_BASE, 0u);
     CHECK_EQ(sim_tx[0].len, 64u);
     short_upload(64u, SIM_RAM_BASE, MXCP_ERR_OUT_OF_RANGE);
@@ -404,6 +420,7 @@ void test_can(void)
     CMD_U8(MXCP_CMD_UPLOAD);
     CMD_U8(64u);
     EXPECT_ERR(MXCP_ERR_OUT_OF_RANGE);
+#endif
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_UPLOAD);
     CMD_U8(0u);
