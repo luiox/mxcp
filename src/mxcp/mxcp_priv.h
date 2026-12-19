@@ -26,6 +26,16 @@ typedef struct {
     uint32_t ptr_len;    /* 内部缓冲区还剩多少字节可读 */
 } mxcp_mta_t;
 
+#define MXCP_PID_UNASSIGNED 0xFFu
+#define MXCP_STIM_STAGE (MXCP_ENABLE_DAQ && MXCP_ENABLE_STIM && (MXCP_STIM_QUEUE > 0))
+
+static inline void mxcp_count(uint32_t *counter)
+{
+    if (*counter != UINT32_MAX) {
+        (*counter)++;
+    }
+}
+
 /* ODT 元素：测量时要搬的一个对象 */
 typedef struct {
     uint32_t addr;
@@ -72,7 +82,7 @@ typedef struct {
     uint8_t q_list[MXCP_DAQ_TX_QUEUE]; /* 队列里每一帧属于哪个列表 */
     uint8_t q_frame[MXCP_DAQ_TX_QUEUE][MXCP_DAQ_FRAME_MAX];
 #endif
-#if MXCP_ENABLE_DAQ && MXCP_ENABLE_STIM && (MXCP_STIM_QUEUE > 0)
+#if MXCP_STIM_STAGE
     uint8_t stim_used[MXCP_STIM_QUEUE];
     uint8_t stim_len[MXCP_STIM_QUEUE];
     uint8_t stim_buf[MXCP_STIM_QUEUE][MXCP_DAQ_FRAME_MAX];
@@ -82,15 +92,31 @@ typedef struct {
     mxcp_entry_t entries[MXCP_DAQ_MAX_ENTRIES];
 } mxcp_daq_t;
 
+#define MXCP_CMD_TIMER (MXCP_ENABLE_CMD_PENDING && (MXCP_CMD_TIMEOUT_MS > 0))
+#define MXCP_BLOCK_TIMER (MXCP_ENABLE_MASTER_BLOCK_MODE && (MXCP_BLOCK_TIMEOUT_MS > 0))
+#if MXCP_CMD_TIMEOUT_MS < 0 || MXCP_CMD_TIMEOUT_MS > UINT32_MAX || MXCP_BLOCK_TIMEOUT_MS < 0 || MXCP_BLOCK_TIMEOUT_MS > UINT32_MAX
+#error "XCP timeouts must be in [0, UINT32_MAX] milliseconds"
+#endif
+
 /* 协议栈状态，全局唯一 */
 typedef struct {
     const mxcp_cfg_t *cfg;
+#if MXCP_CAN_CTO_QUEUE > 0
+    void (*flush_cto)(void); /* CAN 适配层注册。自定义传输层不需要链接 CAN。 */
+#endif
+#if MXCP_CMD_TIMER || MXCP_BLOCK_TIMER
+    uint32_t remaining_ms; /* 等待异步完成和等待块续包互斥。 */
+#endif
     uint8_t connected;
-    uint8_t session_status; /* MXCP_SS_xxx */
+    uint8_t store_pending; /* 等待持久化的 MXCP_SS_STORE_xxx_REQ 位 */
     uint8_t protection;     /* 还锁着的资源 */
     uint8_t pending;        /* 1 = 有命令在等应用调用 mxcp_cmd_done() */
+#if MXCP_ENABLE_CMD_PENDING
+    mxcp_cmd_token_t cmd_token;
+#endif
     uint16_t resp_len;
-    uint8_t resp[1u + MXCP_MAX_UPLOAD];
+    /* 即使限制单次上传长度，也要容纳其他 CAN FD 命令的完整应答。 */
+    uint8_t resp[(MXCP_MAX_UPLOAD < 63) ? 64u : (1u + MXCP_MAX_UPLOAD)];
     mxcp_mta_t mta;
 #if MXCP_ENABLE_SEED_KEY
     uint8_t seed_res;   /* 正在取种子的资源，0 表示没有 */
@@ -103,9 +129,8 @@ typedef struct {
     uint8_t key_buf[MXCP_SEED_KEY_MAX_LEN];
 #endif
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
-    uint8_t block_active; /* 1 = 主机块模式进行中 */
-    uint32_t block_total; /* 块的总字节数，0 表示上位机没有给 */
-    uint32_t block_done;  /* 已经收到的字节数 */
+    uint8_t block_next; /* 期望的续包命令码，0 表示没有正在接收的块 */
+    uint8_t block_remaining;
 #endif
 #if MXCP_ENABLE_PAG
     uint8_t xcp_page[MXCP_PAG_MAX_SEGMENTS]; /* 每个段当前给 XCP 用的页号 */
@@ -116,10 +141,12 @@ typedef struct {
 #endif
 #if MXCP_ENABLE_PGM
     uint8_t pgm_active; /* 1 = 刷写进行中 */
-    uint8_t pgm_pending; /* 1 = PROGRAM_START 在等应用调用 mxcp_cmd_done() */
+    uint8_t pgm_start_pending; /* 1 = PROGRAM_START 在等应用调用 mxcp_cmd_done() */
+    uint16_t pgm_pending_bytes; /* 异步编程成功后才推进 MTA */
 #endif
 #if MXCP_ENABLE_DAQ
     mxcp_daq_t daq;
+    mxcp_daq_stats_t daq_stats;
 #endif
 } mxcp_state_t;
 
@@ -128,13 +155,18 @@ extern mxcp_state_t mxcp;
 #if MXCP_ENABLE_DAQ
 MXCP_STATIC_ASSERT(MXCP_DAQ_MAX_LISTS <= 16);    /* start_mask 是 16 位 */
 MXCP_STATIC_ASSERT(MXCP_DAQ_MAX_ODTS <= 252);    /* 绝对 ODT 编号最多 252 个 */
-MXCP_STATIC_ASSERT(MXCP_DAQ_MAX_ODTS <= 255);    /* first_odt 是 8 位 */
+MXCP_STATIC_ASSERT(MXCP_DAQ_MAX_ENTRIES <= 65535); /* entry_used 是 16 位 */
 MXCP_STATIC_ASSERT(MXCP_DAQ_MAX_ENTRY_SIZE <= 255);
 MXCP_STATIC_ASSERT(MXCP_DAQ_TIMESTAMP_SIZE == 0 || MXCP_DAQ_TIMESTAMP_SIZE == 1 || MXCP_DAQ_TIMESTAMP_SIZE == 2 || MXCP_DAQ_TIMESTAMP_SIZE == 4);
 MXCP_STATIC_ASSERT(MXCP_STIM_QUEUE <= 255);
+MXCP_STATIC_ASSERT(MXCP_DAQ_TX_QUEUE <= 255);
+MXCP_STATIC_ASSERT(MXCP_DAQ_FRAME_MAX >= 8 && MXCP_DAQ_FRAME_MAX <= 255);
 #endif
 MXCP_STATIC_ASSERT(MXCP_PAG_MAX_SEGMENTS <= 255);
-MXCP_STATIC_ASSERT(MXCP_MAX_UPLOAD <= 255);
+MXCP_STATIC_ASSERT(MXCP_MAX_UPLOAD >= 1 && MXCP_MAX_UPLOAD <= 255);
+#if MXCP_ENABLE_MASTER_BLOCK_MODE
+MXCP_STATIC_ASSERT(MXCP_BLOCK_MAX_BS >= 1 && MXCP_BLOCK_MAX_BS <= 255);
+#endif
 
 /* 回复缓冲区操作，在 mxcp_core.c 里 */
 void mxcp_resp_begin(void);
@@ -159,17 +191,9 @@ uint8_t mxcp_mta_read(uint8_t *dst, uint32_t len);
 uint8_t mxcp_mta_write(const uint8_t *src, uint32_t len);
 int mxcp_mem_cmd(const uint8_t *cto, uint16_t len);
 void mxcp_mem_reset(void);
-/*
- * 主机块模式状态，在 mxcp_mem.c 里。is_pgm 为 1 表示这个块是 PROGRAM / PROGRAM_NEXT。
- * mxcp_block_progress() 收满整块时返回 1。
- */
-void mxcp_block_cancel(void);
-#if MXCP_ENABLE_MASTER_BLOCK_MODE
-void mxcp_block_start(uint32_t total, uint32_t got);
-uint8_t mxcp_block_progress(uint32_t got);
-/* 块模式下这一包算多少字节数据，见 mxcp_mem.c */
-uint16_t mxcp_block_take(uint8_t n, uint16_t got);
-#endif
+/* DOWNLOAD 和 PROGRAM 共用分包规则，只有整块成功才回复。 */
+uint8_t mxcp_chunk_size(const uint8_t *cto, uint16_t len, uint16_t *size);
+int mxcp_chunk_result(uint8_t err, uint16_t size);
 
 /* 会话状态通知，在 mxcp_core.c 里，参数是 MXCP_NOTIFY_xxx */
 void mxcp_notify(uint8_t code);
@@ -198,7 +222,12 @@ uint8_t mxcp_check_resource(uint8_t resource);
 int mxcp_seed_cmd(const uint8_t *cto, uint16_t len);
 void mxcp_seed_reset(void);
 
-/* 测量和激励，在 mxcp_daq.c 里 */
+/* 列表配置只由协议任务修改，DAQ 与 STIM 共用同一份 ODT 定义。 */
+uint16_t mxcp_odt_size(const mxcp_odt_t *odt);
+#if MXCP_STIM_STAGE
+void mxcp_stim_release(mxcp_odt_t *odt);
+void mxcp_stim_commit(mxcp_odt_t *odt, uint8_t *buf);
+#endif
 int mxcp_daq_cmd(const uint8_t *cto, uint16_t len);
 void mxcp_daq_reset(void);
 /* 清空动态测量配置，测量在运行时不做任何事 */

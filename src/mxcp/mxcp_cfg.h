@@ -24,7 +24,7 @@
 #define MXCP_VERSION_MINOR 1
 #endif
 
-/* 单次传输的最大字节数。UPLOAD 一次最多取 255 字节，所以响应缓冲区按 256 算 */
+/* 单次 UPLOAD / SHORT_UPLOAD 的字节上限，实际还受 MAX_CTO - 1 限制。 */
 #ifndef MXCP_MAX_UPLOAD
 #define MXCP_MAX_UPLOAD 255
 #endif
@@ -75,13 +75,40 @@
 #ifndef MXCP_ENABLE_MASTER_BLOCK_MODE
 #define MXCP_ENABLE_MASTER_BLOCK_MODE 0
 #endif
-/* 主机块模式下告诉上位机的一个块的最大字节数（MAX_BS） */
+/* 主机块模式下向上位机报告的每块最大报文数（MAX_BS），不含应答 */
 #ifndef MXCP_BLOCK_MAX_BS
 #define MXCP_BLOCK_MAX_BS 255
 #endif
 /* 命令异步执行：处理时间长的命令先回 EV_CMD_PENDING，完成后由应用调用 mxcp_cmd_done() */
 #ifndef MXCP_ENABLE_CMD_PENDING
 #define MXCP_ENABLE_CMD_PENDING 1
+#endif
+
+/* 由协议任务调用 mxcp_advance_time() 推进。0 关闭，不能用 DAQ 时间戳代替毫秒。 */
+#ifndef MXCP_CMD_TIMEOUT_MS
+#define MXCP_CMD_TIMEOUT_MS 0
+#endif
+#ifndef MXCP_BLOCK_TIMEOUT_MS
+#define MXCP_BLOCK_TIMEOUT_MS 0
+#endif
+
+/* 默认由单一任务直接调用。仅在需要多个生产者投递时编入调度器。 */
+#ifndef MXCP_ENABLE_DISPATCH
+#define MXCP_ENABLE_DISPATCH 0
+#endif
+
+/* 应用分配的跨核收件队列容量，含一个为异步结果预留的槽。直接调用协议层不占用此队列。 */
+#ifndef MXCP_DISPATCH_CAPACITY
+#define MXCP_DISPATCH_CAPACITY 16
+#endif
+
+/* CAN 命令应答、事件和服务请求共用的重试槽数。0 表示由驱动保证接收。 */
+#ifndef MXCP_CAN_CTO_QUEUE
+#define MXCP_CAN_CTO_QUEUE 2
+#endif
+/* 仅连接经典 CAN 的项目可设为 8，减小发送缓存。 */
+#ifndef MXCP_CAN_FRAME_MAX
+#define MXCP_CAN_FRAME_MAX 64
 #endif
 
 /* 测量和激励（DAQ / STIM） */
@@ -125,8 +152,8 @@
 #define MXCP_DAQ_OVERLOAD_PID 1
 #endif
 /* 是否允许 PID_OFF 模式（测量帧不带 PID 字节） */
-#ifndef MXCP_DAQ_PID_OFF
-#define MXCP_DAQ_PID_OFF 1
+#ifndef MXCP_ENABLE_DAQ_PID_OFF
+#define MXCP_ENABLE_DAQ_PID_OFF 1
 #endif
 /*
  * 激励数据的暂存区个数。上位机发来的激励数据先放进暂存区，等激励事件触发时才写进存储器。
@@ -159,9 +186,9 @@
 #define MXCP_DAQ_FRAME_MAX 64
 #endif
 
-/* 没有设置回调函数时，是否允许协议栈直接按地址访问存储器（地址扩展必须为 0） */
+/* 默认拒绝没有回调的读写。仅在明确允许直接寻址的系统中启用，地址扩展必须为 0。 */
 #ifndef MXCP_DIRECT_MEMORY_ACCESS
-#define MXCP_DIRECT_MEMORY_ACCESS 1
+#define MXCP_DIRECT_MEMORY_ACCESS 0
 #endif
 
 #endif /* MXCP_CFG_H */

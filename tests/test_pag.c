@@ -406,6 +406,17 @@ void test_pag(void)
     mxcp_cmd_done(0x31u);
     EXPECT_ASYNC_ERR(MXCP_ERR_GENERIC);
     get_cal_page(MXCP_CAL_XCP, 0u, 1u);
+    /* 已经取消的切页不能在下一次异步操作成功时生效。 */
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SET_CAL_PAGE);
+    CMD_U8(MXCP_CAL_XCP);
+    CMD_U8(0u);
+    CMD_U8(0u);
+    (void)sim_send();
+    CHECK_EQ(mxcp_is_cmd_pending(), 1u);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SYNCH);
+    EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
     /* 复制页也可以异步 */
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_COPY_CAL_PAGE);
@@ -420,6 +431,7 @@ void test_pag(void)
     sim_tx_count = 0u;
     mxcp_cmd_done(0u);
     EXPECT_ASYNC_OK();
+    get_cal_page(MXCP_CAL_XCP, 0u, 1u);
     sim_pending_mode = 0u;
 #endif
 

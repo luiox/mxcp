@@ -41,8 +41,8 @@ typedef struct {
     uint8_t pad_byte;     /* 补齐用的字节 */
     uint8_t daq_id_fixed; /* 1 = 测量帧固定用 slave_id，SET_DAQ_ID 回 ERR_WRITE_PROTECTED */
     /*
-     * 发送一帧。回复和事件帧不检查返回值，驱动要保证它们能发出去。
-     * 返回 0 表示已发出，1 表示发送忙。测量帧忙时协议栈会先进队列。
+     * 返回 0 表示已接收整帧，非零表示忙且未接收，可以重试。不要保存指针。
+     * 命令应答与 DAQ 分别排队。关闭应答重试时，驱动必须为应答预留空间。
      */
     uint8_t (*can_send)(const mxcp_can_frame_t *frame);
     uint32_t broadcast_id;      /* CAN_ID_BROADCAST，可含 MXCP_CAN_EXTENDED_ID */
@@ -52,8 +52,26 @@ typedef struct {
 /* 初始化传输层和协议层。cfg 要一直有效 */
 void mxcp_can_init(const mxcp_can_cfg_t *cfg);
 
+/* 仅协议任务读取。计数饱和，mxcp_can_init() 清零。 */
+typedef struct {
+    uint32_t cto_busy;    /* 发送或重试 CTO 时驱动返回忙的次数 */
+    uint32_t cto_dropped; /* 无缓存可用时丢弃的新 CTO */
+    uint32_t rx_blocked;  /* 有待发 CTO 时直接送入的主站帧，未执行 */
+    uint8_t depth;
+    uint8_t high_water;
+} mxcp_can_stats_t;
+
+mxcp_can_stats_t mxcp_can_stats(void);
+/* 非零时保留驱动接收队列中的下一帧，不要继续调用接收入口。 */
+uint8_t mxcp_can_tx_pending(void);
+/* 只重试排队的 CTO，遇忙即停。mxcp_main_function() 也会在 DAQ 前调用。 */
+void mxcp_can_flush_cto(void);
+
 /* 保留已有接收入口，按配置的 is_extended 解释接收 ID。 */
 void mxcp_can_rx(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd);
+
+/* 只检查帧格式和指针，不读会话与路由配置。合法返回 1，可在生产者核调用。 */
+uint8_t mxcp_can_frame_valid(const mxcp_can_frame_t *frame);
 
 /* 驱动提供原始 ID、真实负载长度、FDF 和 IDE。只传入数据帧。 */
 void mxcp_can_rx_frame(const mxcp_can_frame_t *frame);

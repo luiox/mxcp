@@ -8,7 +8,7 @@
 #include "test_util.h"
 
 #if MXCP_ENABLE_CHECKSUM
-#include "../src/mxcp_priv.h"
+#include "mxcp/mxcp_priv.h"
 #endif
 
 static void set_mta(uint32_t addr)
@@ -197,6 +197,32 @@ void test_mem(void)
         uint16_t left;
         uint16_t n;
 
+#if MXCP_BLOCK_TIMEOUT_MS > 0
+        /* 已接收的中间包重装倒计时。超时不回滚前缀，迟到的续包不能写入。 */
+        set_mta(SIM_RAM_BASE + 420u);
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_DOWNLOAD);
+        CMD_U8(14u);
+        CMD_BYTES(pattern, 6u);
+        EXPECT_SILENT();
+        CHECK_EQ(mxcp_advance_time(MXCP_BLOCK_TIMEOUT_MS - 1u), MXCP_TIMEOUT_NONE);
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_DOWNLOAD_NEXT);
+        CMD_U8(8u);
+        CMD_BYTES(&pattern[6], 6u);
+        EXPECT_SILENT();
+        CHECK_EQ(mxcp_advance_time(MXCP_BLOCK_TIMEOUT_MS - 1u), MXCP_TIMEOUT_NONE);
+        CHECK_EQ(mxcp_advance_time(1u), MXCP_TIMEOUT_BLOCK);
+        EXPECT_ASYNC_ERR(MXCP_ERR_SEQUENCE);
+        CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_DOWNLOAD_NEXT);
+        CMD_U8(2u);
+        CMD_BYTES(&pattern[12], 2u);
+        EXPECT_ERR(MXCP_ERR_SEQUENCE);
+        CHECK_MEM(&sim_ram[420], pattern, 12u);
+        CHECK_EQ(sim_ram[432], 432u & 0xFFu);
+#endif
         /* 主机块模式：DOWNLOAD 的 N 是整块总字节数，后面的 DOWNLOAD_NEXT 接着发，收满才回复 */
         set_mta(base);
         CMD_BEGIN();
@@ -219,6 +245,7 @@ void test_mem(void)
             left = (uint16_t)(left - n);
         }
         EXPECT_OK();
+        CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
         CHECK_MEM(&sim_ram[340], pattern, (size_t)total);
         /* 块后面的存储器没动，传输地址在整块后面 */
         CHECK_EQ(sim_ram[340u + total], (uint8_t)(340u + total));
@@ -245,6 +272,25 @@ void test_mem(void)
         CMD_U8(0u);
         CMD_U8(0u);
         EXPECT_ERR(MXCP_ERR_SEQUENCE);
+
+        /* 不同命令族的续包不能接管当前块，错误后不能继续写。 */
+        set_mta(SIM_RAM_BASE + 380u);
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_DOWNLOAD);
+        CMD_U8(20u);
+        CMD_BYTES(pattern, max_data);
+        EXPECT_SILENT();
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_PROGRAM_NEXT);
+        CMD_U8(1u);
+        CMD_U8(0x77u);
+        EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+        CMD_BEGIN();
+        CMD_U8(MXCP_CMD_DOWNLOAD_NEXT);
+        CMD_U8(1u);
+        CMD_U8(0x77u);
+        EXPECT_ERR(MXCP_ERR_SEQUENCE);
+        CHECK_EQ(sim_ram[380u + max_data], (uint8_t)(380u + max_data));
 
         /* 写不进去：回错误，块作废 */
         set_mta(SIM_FLASH_BASE);

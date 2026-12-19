@@ -131,6 +131,129 @@ static void short_upload(uint8_t n, uint32_t addr, uint8_t err)
     }
 }
 
+static void test_cto_retry(void)
+{
+    static const uint8_t connect[] = {MXCP_CMD_CONNECT, 0u};
+    sim_init(0u);
+    sim_tx_busy = 0xFFu;
+    can_rx(SIM_MASTER_ID, connect, 2u, 0u);
+    CHECK_EQ(sim_tx_count, 0u);
+    CHECK_EQ(mxcp_can_stats().cto_busy, 1u);
+#if MXCP_CAN_CTO_QUEUE == 0
+    CHECK_EQ(mxcp_can_tx_pending(), 0u);
+    CHECK_EQ(mxcp_can_stats().cto_dropped, 1u);
+#else
+    {
+        static const uint8_t disconnect[] = {MXCP_CMD_DISCONNECT};
+        uint8_t data[62];
+        unsigned i;
+        can_rx(SIM_MASTER_ID, disconnect, 1u, 0u);
+        CHECK_EQ(mxcp_can_stats().rx_blocked, 1u);
+        CHECK_EQ(mxcp_is_connected(), 1u);
+        mxcp_main_function();
+        CHECK_EQ(mxcp_can_stats().cto_busy, 2u);
+        CHECK_EQ(mxcp_can_tx_pending(), 1u);
+        sim_tx_busy = 0u;
+        mxcp_main_function();
+        CHECK_EQ(sim_tx_count, 1u);
+        CHECK_EQ(sim_tx[0].data[0], MXCP_PID_RES);
+        CHECK_EQ(mxcp_can_tx_pending(), 0u);
+        /* 多轮入队使头尾回绕，不能让新事件越过队头。 */
+        for (i = 0u; i < 3u; i++) {
+            unsigned j;
+            sim_tx_count = 0u;
+            sim_tx_busy = 1u;
+            for (j = 0u; j < MXCP_CAN_CTO_QUEUE; j++) {
+                mxcp_send_event((uint8_t)j, NULL, 0u);
+            }
+            mxcp_send_service_request(0x55u, NULL, 0u);
+            CHECK_EQ(sim_tx_count, 0u);
+            CHECK_EQ(mxcp_can_stats().high_water, MXCP_CAN_CTO_QUEUE);
+            CHECK_EQ(mxcp_can_stats().cto_dropped, i + 1u);
+            mxcp_main_function();
+            CHECK_EQ(mxcp_can_tx_pending(), 0u);
+            for (j = 0u; j < sim_tx_count; j++) {
+                CHECK_EQ(sim_tx[j].data[0], MXCP_PID_EV);
+                CHECK_EQ(sim_tx[j].data[1], j);
+            }
+        }
+        sim_extended = 1u;
+        sim_init(1u);
+        sim_connect();
+        sim_tx_count = 0u;
+        sim_tx_busy = 1u;
+        (void)memset(data, 0x35, sizeof(data));
+        mxcp_send_service_request(0x40u, data, sizeof(data));
+        (void)memset(data, 0, sizeof(data));
+        mxcp_can_flush_cto();
+        CHECK_EQ(sim_tx_count, 1u);
+        CHECK_EQ(sim_tx[0].is_extended, 1u);
+        CHECK_EQ(sim_tx[0].is_fd, 1u);
+        CHECK_EQ(sim_tx[0].len, 64u);
+        CHECK_EQ(sim_tx[0].data[0], MXCP_PID_SERV);
+        CHECK_EQ(sim_tx[0].data[63], 0x35u);
+        sim_extended = 0u;
+    }
+#if MXCP_ENABLE_CMD_PENDING
+    {
+        static const uint8_t store[] = {MXCP_CMD_SET_REQUEST, MXCP_SS_STORE_CAL_REQ};
+        unsigned i;
+        sim_init(0u);
+        sim_connect();
+        sim_tx_busy = 0xFFu;
+        sim_pending_mode = 1u;
+        can_rx(SIM_MASTER_ID, store, 2u, 0u);
+        CHECK_EQ(mxcp_is_cmd_pending(), 1u);
+        for (i = 1u; i < MXCP_CAN_CTO_QUEUE; i++) {
+            mxcp_send_event(MXCP_EV_USER, NULL, 0u);
+        }
+        CHECK_EQ(mxcp_can_stats().cto_dropped, 1u);
+        CHECK_EQ(mxcp_cmd_done_checked(mxcp_cmd_token(), MXCP_OK), 1u);
+        CHECK_EQ(mxcp_can_tx_pending(), MXCP_CAN_CTO_QUEUE);
+        sim_tx_busy = 0u;
+        mxcp_main_function();
+        CHECK_EQ(sim_tx[0].data[1], MXCP_EV_CMD_PENDING);
+#if MXCP_CAN_CTO_QUEUE <= 64
+        CHECK_EQ(sim_tx_count, MXCP_CAN_CTO_QUEUE);
+        CHECK_EQ(sim_tx[MXCP_CAN_CTO_QUEUE - 1u].data[0], MXCP_PID_RES);
+#endif
+    }
+#endif
+#if MXCP_ENABLE_PGM
+    {
+        static const uint8_t start[] = {MXCP_CMD_PROGRAM_START};
+        static const uint8_t reset[] = {MXCP_CMD_PROGRAM_RESET};
+        sim_config(0u, 1u, 0u, 0u);
+        sim_connect();
+        can_rx(SIM_MASTER_ID, start, 1u, 0u);
+        sim_tx_busy = 0xFFu;
+        can_rx(SIM_MASTER_ID, reset, 1u, 0u);
+        CHECK_EQ(mxcp_is_connected(), 0u);
+        CHECK_EQ(mxcp_can_tx_pending(), 2u);
+        can_rx(SIM_MASTER_ID, connect, 2u, 0u);
+        CHECK_EQ(mxcp_is_connected(), 0u);
+        sim_tx_busy = 0u;
+        mxcp_main_function();
+        CHECK_EQ(sim_tx_count, 2u);
+        CHECK_EQ(sim_tx[0].data[0], MXCP_PID_RES);
+        CHECK_EQ(sim_tx[1].data[1], MXCP_EV_SESSION_TERMINATED);
+        sim_connect();
+    }
+#endif
+    /* 重置传输层后不能把旧应答送进下一次连接。 */
+    sim_tx_busy = 0xFFu;
+    mxcp_send_event(MXCP_EV_USER, NULL, 0u);
+    CHECK_EQ(mxcp_can_tx_pending(), 1u);
+    mxcp_can_init(NULL);
+    sim_tx_busy = 0u;
+    sim_tx_count = 0u;
+    mxcp_main_function();
+    CHECK_EQ(sim_tx_count, 0u);
+    CHECK_EQ(mxcp_can_stats().cto_busy, 0u);
+    CHECK_EQ(mxcp_can_tx_pending(), 0u);
+#endif
+}
+
 void test_can(void)
 {
     static const uint8_t connect_cmd[12] = {MXCP_CMD_CONNECT, 0u};
@@ -140,6 +263,8 @@ void test_can(void)
     for (i = 0u; i < 64u; i++) {
         data[i] = (uint8_t)(i + 1u);
     }
+
+    test_cto_retry();
 
     /* 经典 CAN，补齐到 8 字节 */
     sim_init(0u);
@@ -269,7 +394,7 @@ void test_can(void)
         EXP_U8(0u);
         EXP_U8(optional);
         EXP_U8(0u);
-        EXP_U8((optional & MXCP_CMO_MASTER_BLOCK_MODE) != 0u ? 255u : 0u); /* MAX_BS */
+        EXP_U8((optional & MXCP_CMO_MASTER_BLOCK_MODE) != 0u ? MXCP_BLOCK_MAX_BS : 0u); /* MAX_BS */
         EXP_U8(0u);
         EXP_U8(0u);
         EXP_U8((uint8_t)((MXCP_VERSION_MAJOR << 4) | MXCP_VERSION_MINOR));
@@ -388,6 +513,22 @@ void test_can(void)
 
     (void)memcpy(sim_ram, data, 64u);
     set_mta(SIM_RAM_BASE);
+#if MXCP_MAX_UPLOAD < 63
+    short_upload(MXCP_MAX_UPLOAD, SIM_RAM_BASE, 0u);
+    short_upload(MXCP_MAX_UPLOAD + 1u, SIM_RAM_BASE, MXCP_ERR_OUT_OF_RANGE);
+    set_mta(SIM_RAM_BASE);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_UPLOAD);
+    CMD_U8(MXCP_MAX_UPLOAD + 1u);
+    EXPECT_ERR(MXCP_ERR_OUT_OF_RANGE);
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_UPLOAD);
+    CMD_U8(MXCP_MAX_UPLOAD);
+    EXP_BEGIN();
+    EXP_U8(MXCP_PID_RES);
+    EXP_BYTES(data, MXCP_MAX_UPLOAD);
+    EXPECT_REPLY();
+#else
     short_upload(63u, SIM_RAM_BASE, 0u);
     CHECK_EQ(sim_tx[0].len, 64u);
     short_upload(64u, SIM_RAM_BASE, MXCP_ERR_OUT_OF_RANGE);
@@ -404,6 +545,7 @@ void test_can(void)
     CMD_U8(MXCP_CMD_UPLOAD);
     CMD_U8(64u);
     EXPECT_ERR(MXCP_ERR_OUT_OF_RANGE);
+#endif
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_UPLOAD);
     CMD_U8(0u);

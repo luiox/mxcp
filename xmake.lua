@@ -25,16 +25,26 @@ option("mxcp_port")
     set_description("临界区移植层，取 aurix_tc3xx 或 cortex_r5，留空用不做保护的默认实现")
 option_end()
 
+option("mxcp_dispatch")
+    set_default(false)
+    set_showmenu(true)
+    set_description("编入可选的多生产者调度队列，默认由单一任务直接调用")
+option_end()
+
 -- 生成一个协议栈静态库目标，defines 是改配置用的编译宏。
 -- 头文件目录和配置宏都对依赖这个库的目标公开，保证两边看到的配置一致。
 -- 配置时加 --mxcp_port=aurix_tc3xx 或 cortex_r5 选临界区的移植层，见 port/mxcp_port.h
-function mxcp_library(name, defines)
+function mxcp_library(name, defines, dispatch)
     target(name)
         set_kind("static")
         set_group("lib")
-        add_files("src/**.c")
-        add_headerfiles("include/(mxcp/**.h)", "port/(**.h)")
-        add_includedirs("include", "port", {public = true})
+        add_files("src/mxcp/*.c")
+        if dispatch or (dispatch == nil and has_config("mxcp_dispatch")) then
+            add_defines("MXCP_ENABLE_DISPATCH=1", {public = true})
+        end
+        add_headerfiles("src/(mxcp/mxcp.h)", "src/(mxcp/mxcp_can.h)", "src/(mxcp/mxcp_cfg.h)", "src/(mxcp/mxcp_dispatch.h)",
+                        "src/(mxcp/mxcp_def.h)", "src/(mxcp/mxcp_types.h)", "port/(**.h)")
+        add_includedirs("src", "port", {public = true})
         if defines and #defines > 0 then
             add_defines(defines, {public = true})
         end
@@ -56,7 +66,22 @@ mxcp_library("mxcp_be", {"MXCP_WIRE_BIG_ENDIAN=1"})
 mxcp_library("mxcp_block", {"MXCP_ENABLE_MASTER_BLOCK_MODE=1"})
 -- 只留存储器访问和种子密钥，其余功能全部去掉
 mxcp_library("mxcp_min", {"MXCP_ENABLE_DAQ=0", "MXCP_ENABLE_STIM=0", "MXCP_ENABLE_PAG=0", "MXCP_ENABLE_PGM=0", "MXCP_ENABLE_CHECKSUM=0", "MXCP_ENABLE_USER_CMD=0", "MXCP_ENABLE_CMD_PENDING=0"})
+-- E3119 首轮板测独立构建，不依赖默认库，也不继承可选调度器。
+mxcp_library("e3119_xcp", {'MXCP_USER_CONFIG="e3119_config.h"'}, false)
+target("e3119_xcp")
+    set_group("examples")
+    set_default(false)
+    add_files("examples/e3119/e3119_xcp.c")
+    add_includedirs("examples/e3119", {public = true})
+    add_headerfiles("examples/e3119/(e3119_config.h)", "examples/e3119/(e3119_xcp.h)")
+target_end()
+
 if not is_plat("cross") then
+    -- 单独验证可选调度器，不改变默认库的编译配置。
+    mxcp_library("mxcp_queued", {"MXCP_CMD_TIMEOUT_MS=50"}, true)
+    -- 小上传缓冲区、无发送队列、无 PID 丢帧位，核对裁剪后的行为和能力应答。
+    mxcp_library("mxcp_limits", {"MXCP_MAX_UPLOAD=32", "MXCP_CAN_CTO_QUEUE=0", "MXCP_DAQ_TX_QUEUE=0", "MXCP_DAQ_OVERLOAD_PID=0", "MXCP_STIM_QUEUE=0", "MXCP_ENABLE_DAQ_PID_OFF=0",
+                                "MXCP_ENABLE_MASTER_BLOCK_MODE=1", "MXCP_BLOCK_MAX_BS=32", "MXCP_BLOCK_TIMEOUT_MS=10", "MXCP_CMD_TIMEOUT_MS=50", "MXCP_DISPATCH_CAPACITY=3"}, true)
     -- 临界区用 tests 目录里的模拟中断状态实现。
     mxcp_library("mxcp_port", {'MXCP_USER_CONFIG="sim_port.h"'})
     target("mxcp_port")
@@ -93,9 +118,9 @@ task("tasking")
         os.mkdir(outdir)
         local archive = path.join(outdir, "libmxcp.a")
         local objects = {}
-        for _, source in ipairs(os.files("src/*.c")) do
+        for _, source in ipairs(os.files("src/mxcp/*.c")) do
             local object = path.join(outdir, path.basename(source) .. ".o")
-            local args = {"--iso=99", "--cpu=" .. cpu, "-DMXCP_PORT_AURIX_TC3XX", "-Iinclude", "-Iport", "-c", "-o", object, source}
+            local args = {"--iso=99", "--cpu=" .. cpu, "-DMXCP_PORT_AURIX_TC3XX", "-Isrc", "-Iport", "-c", "-o", object, source}
             os.vrunv(compiler, table.join(args, flags))
             table.insert(objects, object)
         end

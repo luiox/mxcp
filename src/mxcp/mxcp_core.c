@@ -10,6 +10,28 @@
 
 mxcp_state_t mxcp;
 
+#if MXCP_ENABLE_CMD_PENDING
+/* 编号跨会话和 mxcp_init() 保留，避免旧作业在重新连接后命中新命令。 */
+static mxcp_cmd_token_t last_token;
+#endif
+
+mxcp_cmd_token_t mxcp_cmd_token(void)
+{
+#if MXCP_ENABLE_CMD_PENDING
+    return mxcp.cmd_token;
+#else
+    return 0u;
+#endif
+}
+
+static void clear_command(void)
+{
+    mxcp.pending = 0u;
+#if MXCP_ENABLE_CMD_PENDING
+    mxcp.cmd_token = 0u;
+#endif
+}
+
 /* 发会话状态通知 */
 void mxcp_notify(uint8_t code)
 {
@@ -24,6 +46,9 @@ static void send_packet(uint8_t pid, uint8_t code, const uint8_t *info, uint8_t 
 {
     uint8_t buf[1u + 1u + 255u];
     uint16_t n = 0;
+    if ((info != NULL) && ((uint16_t)(len + 2u) > mxcp.cfg->transport->max_cto)) {
+        return;
+    }
     buf[n++] = pid;
     buf[n++] = code;
     if ((info != NULL) && (len > 0u)) {
@@ -77,7 +102,9 @@ void mxcp_resp_bytes(const uint8_t *data, uint16_t len)
 
 uint16_t mxcp_resp_room(void)
 {
-    return (uint16_t)(sizeof(mxcp.resp) - mxcp.resp_len);
+    /* 初始化已保证整个 CTO 放得进 resp。 */
+    uint16_t limit = mxcp.cfg->transport->max_cto;
+    return (mxcp.resp_len < limit) ? (uint16_t)(limit - mxcp.resp_len) : 0u;
 }
 
 void mxcp_resp_send(void)
@@ -149,10 +176,9 @@ void mxcp_reset_session(void)
 #if MXCP_ENABLE_PAG
     mxcp_pag_reset();
 #endif
-    mxcp.session_status = 0u;
+    mxcp.store_pending = 0u;
     mxcp.protection = mxcp.cfg->protected_resources;
-    mxcp.pending = 0u;
-    (void)memset(&mxcp.mta, 0, sizeof(mxcp.mta));
+    clear_command();
     mxcp_seed_reset();
     mxcp_mem_reset();
 }
@@ -205,10 +231,19 @@ static void cmd_connect(const uint8_t *cto, uint16_t len)
     }
 }
 
-/* 规范要求 SYNCH 永远回错误包 ERR_CMD_SYNCH，同时清掉没做完的命令序列 */
+/* 取消与失败都要丢弃尚未提交的副作用，不能让下一条异步命令替它提交。 */
+static void finish_pending(uint8_t err)
+{
+    mxcp.store_pending = 0u;
+    clear_command();
+    mxcp_pag_finish(err);
+    mxcp_pgm_finish(err);
+}
+
+/* ERR_CMD_SYNCH 的数值与 MXCP_OK 相同，内部取消必须使用非零错误码。 */
 static void cmd_synch(void)
 {
-    mxcp.pending = 0u;
+    finish_pending(MXCP_ERR_GENERIC);
     mxcp_seed_reset();
     mxcp_mem_reset();
     mxcp_send_err(MXCP_ERR_CMD_SYNCH);
@@ -217,7 +252,7 @@ static void cmd_synch(void)
 /* 查状态不走回复缓冲区，这样等应用做完的命令留下的回复内容不会被冲掉 */
 static void send_status(void)
 {
-    uint8_t status = mxcp.session_status;
+    uint8_t status = mxcp.store_pending;
     uint8_t buf[6];
 #if MXCP_ENABLE_DAQ
     if (mxcp_daq_is_running() != 0u) {
@@ -334,23 +369,13 @@ static int cmd_set_request(const uint8_t *cto, uint16_t len)
     }
 #endif
     store = (uint8_t)(mask & (MXCP_SS_STORE_CAL_REQ | MXCP_SS_STORE_DAQ_REQ));
-    if (store != 0u) {
-        mxcp.session_status |= store;
-        if ((cb != NULL) && (cb->on_request != NULL)) {
-            r = cb->on_request(store);
-            if (r == MXCP_PENDING) {
-                mxcp.pending = 2u; /* 完成时要清会话状态位 */
-                return MXCP_PENDING;
-            }
-            if (r != MXCP_OK) {
-                mxcp.session_status = (uint8_t)(mxcp.session_status & (uint8_t)~store);
-            }
-        }
-        if (r == MXCP_OK) {
-            mxcp.session_status = (uint8_t)(mxcp.session_status & (uint8_t)~store);
+    if ((store != 0u) && (cb != NULL) && (cb->on_request != NULL)) {
+        r = cb->on_request(store);
+        if (r == MXCP_PENDING) {
+            mxcp.store_pending = store;
         }
     }
-    return (r != MXCP_OK) ? (int)r : MXCP_PROC_OK;
+    return (int)r;
 }
 
 /*
@@ -359,6 +384,9 @@ static int cmd_set_request(const uint8_t *cto, uint16_t len)
  */
 static void finish(int r)
 {
+    if (r != MXCP_PENDING) {
+        clear_command();
+    }
     if (r == MXCP_PROC_OK) {
         mxcp_resp_send();
 #if MXCP_ENABLE_DAQ
@@ -367,11 +395,17 @@ static void finish(int r)
 #endif
     } else if (r != MXCP_PROC_NO_REPLY) {
         if (r == (int)MXCP_PENDING) {
+#if MXCP_ENABLE_CMD_PENDING
             /* 先回事件告诉上位机命令还在做，应用做完后由 mxcp_cmd_done() 发回复 */
-            if (mxcp.pending == 0u) {
-                mxcp.pending = 1u;
-            }
+            mxcp.pending = 1u;
+#if MXCP_CMD_TIMER
+            mxcp.remaining_ms = MXCP_CMD_TIMEOUT_MS;
+#endif
             send_packet(MXCP_PID_EV, MXCP_EV_CMD_PENDING, NULL, 0u);
+#else
+            finish_pending(MXCP_ERR_GENERIC);
+            mxcp_send_err(MXCP_ERR_GENERIC);
+#endif
         } else {
             mxcp_send_err((uint8_t)r);
         }
@@ -379,31 +413,71 @@ static void finish(int r)
 }
 
 /* 应用通知命令做完了。成功时发的是命令处理时放进回复缓冲区的内容 */
-void mxcp_cmd_done(uint8_t err)
+uint8_t mxcp_cmd_done_checked(mxcp_cmd_token_t token, uint8_t err)
 {
-    if ((mxcp.cfg == NULL) || (mxcp.pending == 0u)) {
-        return;
+    if ((mxcp.pending == 0u) || (token == 0u) || (token != mxcp_cmd_token()) || (err == MXCP_PENDING)) {
+        return 0u;
     }
-    if (mxcp.pending == 2u) {
-        /* SET_REQUEST 做完了，清掉会话状态里的保存请求位 */
-        mxcp.session_status = (uint8_t)(mxcp.session_status & (uint8_t)~(MXCP_SS_STORE_CAL_REQ | MXCP_SS_STORE_DAQ_REQ));
-    }
-    mxcp.pending = 0u;
-    mxcp_pag_finish(err);
-    mxcp_pgm_finish(err);
+    finish_pending(err);
     if (err == MXCP_OK) {
         mxcp_resp_send();
     } else {
         mxcp_send_err(err);
     }
+    return 1u;
+}
+
+void mxcp_cmd_done(uint8_t err)
+{
+    (void)mxcp_cmd_done_checked(mxcp_cmd_token(), err);
+}
+
+/* 先比较再减，不因长时间未调度而回绕。状态位决定是否有计时器在运行。 */
+mxcp_timeout_t mxcp_advance_time(uint32_t elapsed_ms)
+{
+#if MXCP_CMD_TIMER
+    if (mxcp.pending != 0u) {
+        if (elapsed_ms < mxcp.remaining_ms) {
+            mxcp.remaining_ms -= elapsed_ms;
+            return MXCP_TIMEOUT_NONE;
+        }
+        (void)mxcp_cmd_done_checked(mxcp.cmd_token, MXCP_ERR_GENERIC);
+        return MXCP_TIMEOUT_COMMAND;
+    }
+#endif
+#if MXCP_BLOCK_TIMER
+    if (mxcp.block_next != 0u) {
+        if (elapsed_ms < mxcp.remaining_ms) {
+            mxcp.remaining_ms -= elapsed_ms;
+            return MXCP_TIMEOUT_NONE;
+        }
+        mxcp.block_next = 0u;
+        mxcp.block_remaining = 0u;
+        mxcp_send_err(MXCP_ERR_SEQUENCE);
+        return MXCP_TIMEOUT_BLOCK;
+    }
+#endif
+    MXCP_UNUSED(elapsed_ms);
+    return MXCP_TIMEOUT_NONE;
 }
 
 void mxcp_init(const mxcp_cfg_t *cfg)
 {
     (void)memset(&mxcp, 0, sizeof(mxcp));
-    if (cfg == NULL) {
+    if ((cfg == NULL) || (cfg->transport == NULL) || (cfg->transport->max_cto < 8u) ||
+        (cfg->transport->max_cto > 255u) || (cfg->transport->max_cto > sizeof(mxcp.resp))) {
         return;
     }
+#if MXCP_ENABLE_PAG
+    if ((cfg->segment_count > MXCP_PAG_MAX_SEGMENTS) || ((cfg->segment_count != 0u) && (cfg->segments == NULL))) {
+        return;
+    }
+#endif
+#if MXCP_ENABLE_DAQ
+    if ((cfg->event_count != 0u) && (cfg->events == NULL)) {
+        return;
+    }
+#endif
     mxcp.cfg = cfg;
     mxcp.protection = cfg->protected_resources;
 }
@@ -470,6 +544,12 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
     if ((mxcp.cfg == NULL) || (cto == NULL) || (len < 1u)) {
         return;
     }
+    if (len > mxcp.cfg->transport->max_cto) {
+        if (mxcp.connected != 0u) {
+            mxcp_send_err(MXCP_ERR_CMD_SYNTAX);
+        }
+        return;
+    }
     cmd = cto[0];
 
     if (cmd == MXCP_CMD_CONNECT) {
@@ -483,12 +563,14 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
             mxcp_send_err(MXCP_ERR_CMD_BUSY);
         } else if (mxcp.cfg->transport->transport_cmd != NULL) {
             uint16_t n = 0u;
-            uint8_t err = mxcp.cfg->transport->transport_cmd(cto, len, &mxcp.resp[1], &n);
+            uint8_t err;
+            mxcp_resp_begin();
+            err = mxcp.cfg->transport->transport_cmd(cto, len, &mxcp.resp[1], &n);
             if (err != MXCP_OK) {
                 mxcp_send_err(err);
+            } else if (n > mxcp_resp_room()) {
+                mxcp_send_err(MXCP_ERR_OUT_OF_RANGE);
             } else {
-                /* 走到这里说明没有命令在等应用，可以直接用回复缓冲区 */
-                mxcp.resp[0] = MXCP_PID_RES;
                 mxcp.resp_len = (uint16_t)(1u + n);
                 mxcp_resp_send();
             }
@@ -509,12 +591,10 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
 
     /* 主机块模式没传完又来了别的命令，要求上位机重新同步 */
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
-    if (mxcp.block_active != 0u) {
-        if ((cmd != MXCP_CMD_DOWNLOAD_NEXT) && (cmd != MXCP_CMD_PROGRAM_NEXT)) {
-            mxcp.block_active = 0u;
-            mxcp_send_err(MXCP_ERR_CMD_SYNCH);
-            return;
-        }
+    if ((mxcp.block_next != 0u) && (cmd != mxcp.block_next)) {
+        mxcp.block_next = 0u;
+        mxcp_send_err(MXCP_ERR_CMD_SYNCH);
+        return;
     }
 #endif
 
@@ -552,6 +632,14 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
     }
 #endif
 
+#if MXCP_ENABLE_CMD_PENDING
+    /* 回调可能在返回 PENDING 之前就把作业提交给另一个核。 */
+    last_token++;
+    if (last_token == 0u) {
+        last_token++;
+    }
+    mxcp.cmd_token = last_token;
+#endif
     mxcp_resp_begin();
     switch (cmd) {
     case MXCP_CMD_DISCONNECT:
@@ -589,9 +677,14 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
             r = MXCP_ERR_CMD_SYNTAX; /* 没有子命令码 */
         } else if ((cb != NULL) && (cb->user_cmd != NULL)) {
             uint16_t n = 0u;
-            r = (int)cb->user_cmd(cto[1], &cto[2], (uint16_t)(len - 2u), &mxcp.resp[1], &n, (uint16_t)(sizeof(mxcp.resp) - 1u));
+            uint16_t room = mxcp_resp_room();
+            r = (int)cb->user_cmd(cto[1], &cto[2], (uint16_t)(len - 2u), &mxcp.resp[1], &n, room);
             if ((r == MXCP_PROC_OK) || (r == (int)MXCP_PENDING)) {
-                mxcp.resp_len = (uint16_t)(1u + n);
+                if (n > room) {
+                    r = MXCP_ERR_OUT_OF_RANGE;
+                } else {
+                    mxcp.resp_len = (uint16_t)(1u + n);
+                }
             }
         } else {
             r = MXCP_ERR_CMD_UNKNOWN;
@@ -673,6 +766,11 @@ void mxcp_rx(const uint8_t *cto, uint16_t len)
 
 void mxcp_main_function(void)
 {
+#if MXCP_CAN_CTO_QUEUE > 0
+    if (mxcp.flush_cto != NULL) {
+        mxcp.flush_cto();
+    }
+#endif
 #if MXCP_ENABLE_DAQ
     if (mxcp.cfg == NULL) {
         return;

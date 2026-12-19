@@ -13,6 +13,100 @@ static uint8_t protected_now(void)
     return (uint8_t)(sim_resources() & (uint8_t)~MXCP_RES_CAL_PAG);
 }
 
+#if MXCP_ENABLE_CMD_PENDING
+static mxcp_cmd_token_t job_token;
+
+static uint8_t save_async(uint8_t request)
+{
+    CHECK_EQ(request, MXCP_SS_STORE_CAL_REQ);
+    job_token = mxcp_cmd_token();
+    return MXCP_PENDING;
+}
+
+static mxcp_cmd_token_t start_save(void)
+{
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SET_REQUEST);
+    CMD_U8(MXCP_SS_STORE_CAL_REQ);
+    (void)sim_send();
+    CHECK(job_token != 0u);
+    CHECK(mxcp_cmd_token() == job_token);
+    return job_token;
+}
+
+static void test_late_completion(void)
+{
+    uint8_t (*saved)(uint8_t) = sim_callbacks.on_request;
+    mxcp_cmd_token_t first, second, third;
+    sim_callbacks.on_request = save_async;
+    sim_init(0u);
+    sim_connect();
+    first = start_save();
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SYNCH);
+    EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+    CHECK(mxcp_cmd_token() == 0u);
+    second = start_save();
+    CHECK_EQ(mxcp_advance_time(0u), MXCP_TIMEOUT_NONE);
+    CHECK(second != first);
+    sim_connect();
+    sim_read_status(NULL, NULL);
+    sim_tx_count = 0u;
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_PENDING), 0u);
+    CHECK_EQ(mxcp_is_cmd_pending(), 1u);
+    CHECK_EQ(sim_tx_count, 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_ERR_GENERIC), 1u);
+    EXPECT_ASYNC_ERR(MXCP_ERR_GENERIC);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_OK), 0u);
+    CHECK_EQ(sim_tx_count, 1u);
+
+    /* 重新初始化后的第一条命令也不能复用上一会话的编号。 */
+    first = start_save();
+    mxcp_disconnect();
+    sim_init(0u);
+    sim_connect();
+    third = start_save();
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(third, MXCP_OK), 1u);
+    CHECK(mxcp_cmd_token() == 0u);
+    /* 查状态和重复连接都不能延长等待期限；超时只结束原作业。 */
+    first = start_save();
+#if MXCP_CMD_TIMEOUT_MS > 0
+    CHECK_EQ(mxcp_advance_time(MXCP_CMD_TIMEOUT_MS - 1u), MXCP_TIMEOUT_NONE);
+    sim_connect();
+    sim_read_status(NULL, NULL);
+    sim_tx_count = 0u;
+#if MXCP_CAN_CTO_QUEUE > 0
+    sim_tx_busy = 1u;
+#endif
+    CHECK_EQ(mxcp_advance_time(1u), MXCP_TIMEOUT_COMMAND);
+#if MXCP_CAN_CTO_QUEUE > 0
+    CHECK_EQ(sim_tx_count, 0u);
+    CHECK_EQ(mxcp_can_tx_pending(), 1u);
+    mxcp_main_function();
+#endif
+    EXPECT_ASYNC_ERR(MXCP_ERR_GENERIC);
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+    CHECK_EQ(sim_tx_count, 1u);
+    CHECK_EQ(mxcp_is_cmd_pending(), 0u);
+    second = start_save();
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(second, MXCP_OK), 1u);
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+    (void)start_save();
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SYNCH);
+    EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+#else
+    CHECK_EQ(mxcp_advance_time(UINT32_MAX), MXCP_TIMEOUT_NONE);
+    CHECK_EQ(mxcp_cmd_done_checked(first, MXCP_OK), 1u);
+#endif
+    sim_callbacks.on_request = saved;
+}
+#endif
+
 void test_session(void)
 {
     uint8_t name[14];
@@ -23,6 +117,12 @@ void test_session(void)
     uint8_t protection;
     uint8_t i;
 
+#if MXCP_ENABLE_CMD_PENDING
+    test_late_completion();
+#else
+    CHECK(mxcp_cmd_token() == 0u);
+    CHECK_EQ(mxcp_cmd_done_checked(1u, MXCP_OK), 0u);
+#endif
     (void)memcpy(name, "mxcp sim slave", 14u);
 
     /* 断开时忽略普通命令。 */
@@ -111,7 +211,7 @@ void test_session(void)
     /* GET_COMM_MODE_INFO */
 #if MXCP_ENABLE_MASTER_BLOCK_MODE
     optional = MXCP_CMO_MASTER_BLOCK_MODE;
-    max_bs = 255u;
+    max_bs = MXCP_BLOCK_MAX_BS;
 #endif
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_GET_COMM_MODE_INFO);
@@ -295,6 +395,8 @@ void test_session(void)
     CMD_U8(MXCP_CMD_SYNCH);
     EXPECT_ERR(MXCP_ERR_CMD_SYNCH);
     CHECK_EQ(mxcp_is_cmd_pending(), 0u);
+    sim_read_status(&status, NULL);
+    CHECK_EQ(status, 0u);
     /* 重复 CONNECT 不覆盖异步命令的应答。 */
     CMD_BEGIN();
     CMD_U8(MXCP_CMD_SET_REQUEST);
@@ -313,8 +415,18 @@ void test_session(void)
     EXP_U8(MXCP_PID_RES);
     EXPECT_ASYNC_REPLY();
     CHECK_EQ(mxcp_is_cmd_pending(), 0u);
-    sim_pending_mode = 0u;
+#else
+    /* 关闭异步功能时，回调误报 PENDING 也不能卡住会话。 */
+    sim_pending_mode = 1u;
+    CMD_BEGIN();
+    CMD_U8(MXCP_CMD_SET_REQUEST);
+    CMD_U8(MXCP_SS_STORE_CAL_REQ);
+    EXPECT_ERR(MXCP_ERR_GENERIC);
+    CHECK_EQ(mxcp_is_cmd_pending(), 0u);
+    sim_read_status(&status, NULL);
+    CHECK_EQ(status, 0u);
 #endif
+    sim_pending_mode = 0u;
 
     /* 应用主动发事件 */
     sim_tx_count = 0u;

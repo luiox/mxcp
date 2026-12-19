@@ -14,7 +14,7 @@
 
 /*
  * 发一帧 CAN。返回 0 表示已发出，1 表示发送忙。
- * 测量帧忙时协议栈会先进队列，回复、事件、服务请求帧要由这个函数保证发出去。
+ * 返回忙表示未接收，可重试。返回成功前必须发送或复制整帧。
  */
 uint8_t board_can_send(uint32_t id, const uint8_t *data, uint8_t len, uint8_t is_fd, uint8_t is_extended);
 
@@ -24,7 +24,7 @@ uint8_t board_flash_erase(uint32_t addr, uint32_t len);
 uint8_t board_flash_write(uint32_t addr, const uint8_t *data, uint32_t len);
 /* 刷写：把驱动里缓冲的数据真正写进 Flash，上位机发 PROGRAM_PREPARE 时调用 */
 uint8_t board_flash_prepare(void);
-/* 刷写结束，可以在这里复位 ECU */
+/* 刷写结束，只安排复位，等最后的 CAN 帧发送确认后再实际复位 */
 void board_flash_done(void);
 
 /* 上位机请求保存标定数据（SET_REQUEST） */

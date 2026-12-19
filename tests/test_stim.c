@@ -129,6 +129,12 @@ void test_stim(void)
     stim_event(0u);
     check_values(values3, 4u);
 
+#if STIM_WRITES_ON_EVENT
+    CHECK_EQ(mxcp_daq_stats().stim_overwritten, 1u);
+#else
+    CHECK_EQ(mxcp_daq_stats().stim_overwritten, 0u);
+#endif
+
     /* 编号不是运行中的激励 ODT：当命令处理。0x05 不是命令，回 ERR_CMD_UNKNOWN，存储器不变 */
     frame[0] = 0x05u;
     frame[1] = 0x99u;
@@ -247,6 +253,7 @@ void test_stim(void)
     }
     CHECK_EQ(sim_ram[64u + MXCP_STIM_QUEUE], 0x55u);
 
+    CHECK_EQ(mxcp_daq_stats().stim_dropped, 1u);
     /* 事件之后暂存区空出来，可以再用 */
     frame[0] = (uint8_t)MXCP_STIM_QUEUE;
     frame[1] = 0x77u;
@@ -255,6 +262,21 @@ void test_stim(void)
     CHECK_EQ(sim_ram[64u + MXCP_STIM_QUEUE], 0x77u);
     sim_daq_stop(0u);
 #endif
+
+    /* 一个 ODT 的两个元素共用一条写回路径。第二个地址只读。 */
+    sim_alloc_lists(1u, 1u, 2u);
+    sim_set_daq_ptr(0u, 0u, 0u);
+    sim_write_daq(2u, SIM_RAM_BASE + 100u);
+    sim_write_daq(2u, SIM_FLASH_BASE);
+    sim_set_daq_mode(0u, MXCP_DAQ_DIRECTION_STIM, 0u, 1u);
+    sim_daq_start(0u, 0u);
+    frame[0] = 0u;
+    (void)memcpy(&frame[1], values1, 4u);
+    stim_frame(frame, 5u);
+    stim_event(0u);
+    CHECK_MEM(&sim_ram[100], values1, 2u);
+    CHECK_EQ(mxcp_daq_stats().stim_write_errors, 1u);
+    sim_daq_stop(0u);
 
     /* 断开连接后激励列表停掉，数据作废 */
     frame[0] = 0x00u;
@@ -272,6 +294,9 @@ void test_stim(void)
     stim_frame(frame, 8u);
     CHECK_EQ(sim_tx_count, 0u);
     CHECK_EQ(sim_ram[64], 0x55u);
+    CHECK_EQ(mxcp_daq_stats().stim_write_errors, 1u);
+    sim_init(0u);
+    CHECK_EQ(mxcp_daq_stats().stim_write_errors, 0u);
 }
 #elif MXCP_ENABLE_DAQ
 void test_stim(void)

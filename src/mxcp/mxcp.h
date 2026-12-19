@@ -14,7 +14,7 @@
  * 约定：
  *   一个 ECU 只有一个 XCP 从站实例，全局唯一。
  *   协议层不分配动态内存，不依赖操作系统。
- *   所有函数都在调用者的上下文里同步执行完。
+ *   直接接口不可并发调用或重入。多核、跨任务或 ISR 投递见 mxcp_dispatch.h。
  */
 #ifndef MXCP_H
 #define MXCP_H
@@ -43,7 +43,7 @@ extern "C" {
 
 /*
  * 回调返回这个值表示工作还没做完：协议栈先回 EV_CMD_PENDING 事件，
- * 等应用调用 mxcp_cmd_done() 再发真正的回复。
+ * 等应用提交最终结果再发回复。异步作业在回调中保存 mxcp_cmd_token()。
  */
 #define MXCP_PENDING 0xFFu
 
@@ -90,9 +90,9 @@ typedef struct {
  * 协议栈把它放进错误包回给上位机。不需要的回调填 NULL。
  */
 typedef struct {
-    /* 读存储器：从 addr 读 len 字节到 dst。填 NULL 时协议栈直接按地址读，地址扩展必须是 0 */
+    /* 读存储器：从 addr 读 len 字节到 dst。填 NULL 默认拒绝读取，见 MXCP_DIRECT_MEMORY_ACCESS */
     uint8_t (*read_mem)(mxcp_addr_t addr, uint8_t *dst, uint32_t len);
-    /* 写存储器：把 src 的 len 字节写到 addr。填 NULL 时协议栈直接按地址写，地址扩展必须是 0 */
+    /* 写存储器：把 src 的 len 字节写到 addr。填 NULL 默认拒绝写入，见 MXCP_DIRECT_MEMORY_ACCESS */
     uint8_t (*write_mem)(mxcp_addr_t addr, const uint8_t *src, uint32_t len);
     /* 当前时间戳，单位由配置里的时间戳单位决定。填 NULL 时时间戳恒为 0 */
     uint32_t (*get_timestamp)(void);
@@ -143,13 +143,13 @@ typedef struct {
     uint16_t max_dto; /* 数据包最大长度，含 PID */
     uint8_t version_major; /* 传输层规范版本 */
     uint8_t version_minor;
-    /* 发送回复、错误包、事件包、服务请求包。data[0] 是 PID，len 可以大于 max_dto，由传输层分段 */
+    /* 发送回复、错误包、事件包、服务请求包。data[0] 是 PID，len 不超过 max_cto，返回前须复制数据 */
     void (*send_response)(const uint8_t *data, uint16_t len);
     /* 发送一帧测量数据，len 不超过 max_dto。返回 0 表示已发出，1 表示发送忙 */
     uint8_t (*send_daq)(const uint8_t *data, uint16_t len, uint16_t daq_list);
     /*
      * 传输层专用命令 0xF2。cto 是整条命令，len 是长度。把回复数据写到 resp（不含 PID），
-     * 长度写到 resp_len，最大 255 字节。返回错误码，0 表示成功。
+     * 长度写到 resp_len，最多写 max_cto - 1 字节。返回错误码，0 表示成功。
      */
     uint8_t (*transport_cmd)(const uint8_t *cto, uint16_t len, uint8_t *resp, uint16_t *resp_len);
 } mxcp_transport_t;
@@ -169,7 +169,8 @@ typedef struct {
     uint8_t protected_resources; /* MXCP_RES_xxx 的组合，这些资源需要种子和密钥 */
 } mxcp_cfg_t;
 
-/* 初始化，会断开已有连接并清空测量配置 */
+/* 初始化并清空会话。cfg 和所引用的表须持续有效。NULL 或无效配置使协议层停用。
+ * max_cto 范围为 8 至 min(255, max(64, MXCP_MAX_UPLOAD + 1))，包含 PID。 */
 void mxcp_init(const mxcp_cfg_t *cfg);
 
 /*
@@ -188,19 +189,37 @@ void mxcp_rx(const uint8_t *cto, uint16_t len);
  */
 uint8_t mxcp_stim_rx(const uint8_t *dto, uint16_t len);
 
-/* 周期调用，比如放在 1 毫秒任务里。把发送队列里的测量帧发出去 */
+/* 协议任务周期调用，先重试 CAN 应答、事件和服务请求，再重试排队的测量帧 */
 void mxcp_main_function(void);
 
-/* 测量事件触发。应用在自己的任务或中断里调用，event_channel 是事件通道表的下标。可以在中断里调用 */
+typedef enum {
+    MXCP_TIMEOUT_NONE = 0,
+    MXCP_TIMEOUT_COMMAND,
+    MXCP_TIMEOUT_BLOCK
+} mxcp_timeout_t;
+
+/* 仅协议任务调用一次，elapsed_ms 为距上次推进的毫秒数，不是绝对时钟。
+ * 到期时返回等待类型并结束协议等待。不能中止硬件操作或回滚已写入的数据。 */
+mxcp_timeout_t mxcp_advance_time(uint32_t elapsed_ms);
+
+/* 在协议上下文触发采样，event_channel 是事件通道表的下标。 */
 void mxcp_event(uint16_t event_channel);
 
 /*
- * 回调返回 MXCP_PENDING 之后，用这个函数告诉协议栈命令做完了。err 为 0 表示成功。
+ * 启用 MXCP_ENABLE_CMD_PENDING 且回调返回 MXCP_PENDING 后，对当前命令报告一次结果。
+ * err 为 0 表示成功。SYNCH、断开或重新初始化后，应用必须丢弃原操作的完成通知。
  * 不要在中断里调用，也不要和 mxcp_rx() 同时调用。
  */
 void mxcp_cmd_done(uint8_t err);
 
-/* 主动发事件包。code 是 MXCP_EV_xxx，info 可以为 NULL */
+/* 在支持异步的回调中取得本次命令编号，随作业一起保存。非命令期间和关闭异步时返回 0。 */
+typedef uint64_t mxcp_cmd_token_t;
+mxcp_cmd_token_t mxcp_cmd_token(void);
+
+/* 仅协议上下文调用。编号匹配且正在等待时提交最终结果并返回 1，过期或重复通知返回 0。 */
+uint8_t mxcp_cmd_done_checked(mxcp_cmd_token_t token, uint8_t err);
+
+/* 主动发事件包。code 是 MXCP_EV_xxx，info 可以为 NULL。有效数据超过 max_cto - 2 时不发送。 */
 void mxcp_send_event(uint8_t code, const uint8_t *info, uint8_t len);
 
 /* 主动发服务请求包。num 是 MXCP_SERV_xxx，data 可以为 NULL */
@@ -212,8 +231,19 @@ void mxcp_disconnect(void);
 /* 1 表示已连接 */
 uint8_t mxcp_is_connected(void);
 
-/* 1 表示有命令在等应用调用 mxcp_cmd_done() */
+/* 1 表示有命令在等待异步完成通知 */
 uint8_t mxcp_is_cmd_pending(void);
+
+/* 协议上下文读取。计数饱和于 UINT32_MAX，断开和 FREE_DAQ 不清零，重新初始化清零。 */
+typedef struct {
+    uint32_t daq_read_errors;   /* 读取失败并补零的元素 */
+    uint32_t daq_tx_dropped;    /* 驱动忙且无法排队的 DTO */
+    uint32_t stim_overwritten;  /* 同一 ODT 未提交就被新帧覆盖 */
+    uint32_t stim_dropped;      /* 暂存区不足 */
+    uint32_t stim_write_errors; /* 写回失败的元素 */
+} mxcp_daq_stats_t;
+
+mxcp_daq_stats_t mxcp_daq_stats(void);
 
 /* 1 表示至少有一个测量列表在运行 */
 uint8_t mxcp_is_daq_running(void);
